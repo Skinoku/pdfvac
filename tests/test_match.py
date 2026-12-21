@@ -1,0 +1,41 @@
+import numpy as np
+import pytest
+from PIL import Image, ImageDraw, ImageFont
+
+from pdfedit import match
+from pdfedit.fonts import FontCatalog
+from pdfedit.model import Line, Paragraph, Word
+
+TEXT = "The committee approved the annual budget yesterday"
+
+
+def _scan_line(face, size_px, text=TEXT):
+    font = ImageFont.truetype(face.path, size_px, index=face.index)
+    img = Image.new("L", (int(size_px * len(text) * 0.7) + 100, int(size_px * 2)), 255)
+    d = ImageDraw.Draw(img)
+    words, x, base = [], 40.0, int(size_px * 1.4)
+    for t in text.split():
+        x0, y0, x1, y1 = d.textbbox((x, base), t, font=font, anchor="ls")
+        d.text((x, base), t, font=font, fill=0, anchor="ls")
+        words.append(Word(t, (int(x0) - 1, int(y0) - 1, int(x1) + 1, int(y1) + 1), 96))
+        x += font.getlength(t + " ")
+    a = np.asarray(img)
+    return a, words, base
+
+
+@pytest.mark.parametrize("family", ["Times New Roman", "Arial", "Courier New"])
+def test_family_size_and_baseline(family):
+    cat = FontCatalog.system()
+    if family not in cat.families:
+        pytest.skip(f"{family} not installed")
+    face = cat.face(family, False, False)
+    gray, words, base = _scan_line(face, 46)
+    dark = (255 - gray).astype(np.float32) / 255
+    ink = gray < 128
+    line = Line(words, (0, 0, gray.shape[1], gray.shape[0]))
+    samples = {id(w): s for w in words if (s := match.measure(w, dark, ink, line.box))}
+    match.assign([Paragraph([line], line.box)], samples, cat, 300)
+    assert {w.face.family for w in words} == {family}
+    assert not any(w.face.bold or w.face.italic for w in words)
+    assert abs(line.size_px - 46) / 46 < 0.02
+    assert abs(line.baseline - base) < 1.5

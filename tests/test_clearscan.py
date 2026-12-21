@@ -1,0 +1,59 @@
+import pymupdf
+
+from pdfedit.clearscan import Options, convert
+
+from .conftest import needs_tesseract
+from .synth import evaluate, make_born_digital, make_mixed, scan
+
+
+def _run(tmp_path, pdf, lang, **scan_args):
+    src = tmp_path / "scan.pdf"
+    src.write_bytes(scan(pdf, **scan_args))
+    out = tmp_path / "out.pdf"
+    stats = convert(src, out, Options(lang=lang, jobs=1))
+    assert stats == {"converted": 1, "copied": 0}
+    return src, out
+
+
+def _assert_no_page_image(out):
+    page = pymupdf.open(out)[0]
+    for info in page.get_image_info():
+        assert pymupdf.Rect(info["bbox"]).get_area() < 0.5 * page.rect.get_area()
+
+
+@needs_tesseract("eng")
+def test_single_column(tmp_path):
+    pdf, truth = make_born_digital()
+    src, out = _run(tmp_path, pdf, "eng")
+    s = evaluate(str(out), truth, pdf)
+    assert s.words >= 0.98 and s.family >= 0.98 and s.style >= 0.95 and s.size >= 0.95, s
+    assert s.pixel_diff < 3, s
+    _assert_no_page_image(out)
+    assert out.stat().st_size < src.stat().st_size / 5
+
+
+@needs_tesseract("ita", "eng")
+def test_columns_table_low_resolution(tmp_path):
+    pdf, truth = make_mixed()
+    src, out = _run(tmp_path, pdf, "ita+eng", dpi=200, angle=-1.2, noise=8, seed=3)
+    s = evaluate(str(out), truth, pdf)
+    assert s.words >= 0.97 and s.family >= 0.95 and s.style >= 0.95 and s.size >= 0.95, s
+    assert s.pixel_diff < 4, s
+    _assert_no_page_image(out)
+    text = pymupdf.open(out)[0].get_text()
+    assert text.index("difficili") < text.index("Each column")  # left column first
+    assert len(pymupdf.open(out)[0].get_drawings()) == 6  # table rules + underline as vectors
+
+
+def test_sideways_fragments_trigger_orientation_check():
+    from pdfedit.clearscan import _looks_unreadable
+    from pdfedit.model import Line, Paragraph, Word
+
+    def para(texts, conf):
+        words = [Word(t, (0, 0, 1, 1), conf) for t in texts]
+        return [Paragraph([Line(words, (0, 0, 1, 1))], (0, 0, 1, 1))]
+
+    # confident fragments, as Tesseract reads a page turned 90 degrees with several languages loaded
+    assert _looks_unreadable(para(["=", "2", ">", "JO", "uos19d", "[}", "auL", "o}", "_", "Q"] * 3, 75))
+    assert not _looks_unreadable(para("The quick brown fox jumps over the lazy dog".split(), 90))
+    assert not _looks_unreadable(para("Voce 2025 2026 Ricavi 1.204 1.388 Costi 980".split(), 90))

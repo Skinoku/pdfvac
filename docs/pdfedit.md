@@ -1,0 +1,101 @@
+# pdfedit — editable PDFs from scans (ClearScan)
+
+`pdfedit` turns scanned pages into PDFs with **real, editable text**: no page
+image with invisible text behind it, but text drawn in embedded fonts matched
+to the scan, figures as separate image objects and rules as vector lines.
+
+```bash
+python -m pdfedit clearscan scan.pdf                 # -> scan_editable.pdf
+python -m pdfedit clearscan scan.pdf -o out.pdf -l ita+eng --pages 1-3,7
+python -m pdfedit clearscan photo.png                # images work too
+python -m pdfedit clearscan scan.pdf --background keep   # keep paper texture
+```
+
+| Option | Meaning |
+|---|---|
+| `-l, --lang` | Tesseract languages (default `ita+eng`) |
+| `-j, --jobs` | pages processed in parallel (default: all cores) |
+| `--pages` | page selection, e.g. `1-3,7` |
+| `--background` | `auto` (default): plain paper is dropped, textured/coloured paper is kept as a low-resolution image; `keep`; `none` |
+| `--force` | also convert pages that already contain visible text (they are copied unchanged otherwise) |
+| `--no-deskew`, `--no-rotate` | skip deskew / orientation detection |
+
+## Requirements
+
+- `tesseract` with the language data you use (`tesseract-data-ita`, `tesseract-data-eng`; `osd` for orientation)
+- Python packages: `pymupdf numpy opencv-python-headless fonttools uharfbuzz pillow`
+- Fonts: matching picks from the common document families installed on the
+  system (Times New Roman, Arial, Calibri, Cambria, Georgia, Verdana, Garamond,
+  …, or their metric-compatible Liberation/Carlito/Caladea equivalents); see
+  `DEFAULT_FAMILIES` in `pdfedit/fonts.py`.
+
+## How it works
+
+1. **Raster**: each page is rendered at its native resolution (300–400 dpi),
+   white-balanced, illumination-flattened, deskewed and, when the text reads
+   badly, rotated upright via Tesseract OSD.
+2. **Rules**: long thin lines on plain paper are detected first and removed
+   before OCR; they become vector strokes.
+3. **OCR**: Tesseract hOCR; doubtful words are re-read on a separate sheet in a
+   single extra call. Lines are split at column gutters and regrouped into
+   blocks and paragraphs, ordered by a widest-gap XY-cut.
+4. **Font matching**: every candidate face renders the OCR'd words (composed
+   from a per-glyph cache) and is compared with the scanned ink: shape distance
+   plus width agreement. Family per paragraph, style (bold/italic) per word,
+   size from word widths (cross-checked against ink height), snapped to the
+   page's dominant sizes and to half points.
+5. **Background**: the recognized text is painted out; what remains is either
+   nothing (plain paper), separate figure images (JPEG for photos, lossless for
+   line art) or a single low-resolution background image.
+6. **PDF**: text is written per line with exact word positions (`TJ`), fonts
+   are embedded as CID subsets with `ToUnicode`, paragraphs and figures are
+   tagged (`/P`, `/Figure`) so editors and screen readers see the structure.
+
+Words that cannot be trusted (low OCR confidence or no plausible font match)
+stay in the image and get invisible text on top, as Acrobat does with its
+"suspects".
+
+## Limitations
+
+- Light text on dark backgrounds is not recognized as text (it stays in the image).
+- Fonts not installed on the system are approximated by the closest installed family.
+- Vertical and rotated text lines inside an upright page are not reconstructed.
+
+## Editor
+
+```
+python -m pdfedit edit [file.pdf]
+```
+
+A PySide6 editor for born-digital PDFs and ClearScan output. Images
+(PNG, JPEG, TIFF) open as one-page PDFs.
+
+### Editing
+
+- **Text.** Hover shows the editable blocks. Click one to edit it in place.
+  The inline editor uses the block's own font, size, colour, leading and
+  alignment, so text wraps the way it will in the PDF. Drag the border to move
+  the block and the right handle to change its width. Esc or a click outside
+  applies the change: the old glyphs are redacted and the new text is
+  typeset with HarfBuzz into fresh subset fonts.
+- **Formatting.** Font family (any installed font), size, bold, italic,
+  colour and alignment, on the selection or on the word under the cursor.
+- **Add text** (`T`): click where the first line should start.
+- **Images.** Click to select, drag to move, drag the corner handle to
+  resize (Shift frees the aspect ratio), and Delete removes the image.
+- **Undo/Redo** works on whole operations: page snapshots, not the MuPDF journal.
+  Inside an open text block it first undoes the typing.
+- **Make Scan Editable** (`Ctrl+Shift+R`) runs ClearScan on the open
+  document in the background and opens the result as an unsaved document.
+
+The UI follows the system language (English or Italian). `PDFEDIT_LANG=en`
+overrides it. Strings live in `pdfedit/editor/locale.yml`.
+
+### Limits
+
+- Text blocks come from MuPDF's text extraction. Only horizontal text is
+  editable.
+- Editing a block rewrites it as plain text runs, so per-glyph tricks
+  in the original (manual kerning, character spacing) are not kept.
+- Only images placed directly in the page content can be moved. Images
+  nested in form XObjects are left alone.

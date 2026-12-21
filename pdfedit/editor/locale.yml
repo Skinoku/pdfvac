@@ -1,0 +1,120 @@
+app_title:
+  en: "pdfedit"
+  it: "pdfedit"
+menu_file:
+  en: "&File"
+  it: "&File"
+menu_edit:
+  en: "&Edit"
+  it: "&Modifica"
+menu_view:
+  en: "&View"
+  it: "&Visualizza"
+menu_tools:
+  en: "&Tools"
+  it: "&Strumenti"
+open:
+  en: "&Open…"
+  it: "&Apri…"
+save:
+  en: "&Save"
+  it: "&Salva"
+save_as:
+  en: "Save &As…"
+  it: "Salva &come…"
+quit:
+  en: "&Quit"
+  it: "&Esci"
+undo:
+  en: "&Undo"
+  it: "&Annulla"
+redo:
+  en: "&Redo"
+  it: "&Ripeti"
+delete:
+  en: "&Delete"
+  it: "&Elimina"
+zoom_in:
+  en: "Zoom &In"
+  it: "&Ingrandisci"
+zoom_out:
+  en: "Zoom &Out"
+  it: "&Riduci"
+fit_width:
+  en: "Fit &Width"
+  it: "Adatta alla &larghezza"
+tool_edit:
+  en: "Edit text and images"
+  it: "Modifica testo e immagini"
+tool_add_text:
+  en: "Add text"
+  it: "Aggiungi testo"
+clearscan:
+  en: "Make Scan &Editable (ClearScan)…"
+  it: "Rendi &modificabile la scansione (ClearScan)…"
+clearscan_langs:
+  en: "OCR languages (Tesseract codes, e.g. ita+eng):"
+  it: "Lingue dell'OCR (codici Tesseract, es. ita+eng):"
+clearscan_running:
+  en: "Recognizing pages…"
+  it: "Riconoscimento delle pagine…"
+clearscan_done:
+  en: "{converted} pages converted, {copied} already editable"
+  it: "{converted} pagine convertite, {copied} già modificabili"
+bold:
+  en: "Bold"
+  it: "Grassetto"
+italic:
+  en: "Italic"
+  it: "Corsivo"
+color:
+  en: "Text color"
+  it: "Colore del testo"
+align_left:
+  en: "Align left"
+  it: "Allinea a sinistra"
+align_center:
+  en: "Center"
+  it: "Centra"
+align_right:
+  en: "Align right"
+  it: "Allinea a destra"
+align_justify:
+  en: "Justify"
+  it: "Giustifica"
+font_size:
+  en: "Font size"
+  it: "Dimensione del carattere"
+pdf_filter:
+  en: "PDF files (*.pdf)"
+  it: "File PDF (*.pdf)"
+open_filter:
+  en: "PDF and images (*.pdf *.png *.jpg *.jpeg *.tif *.tiff)"
+  it: "PDF e immagini (*.pdf *.png *.jpg *.jpeg *.tif *.tiff)"
+unsaved_title:
+  en: "Unsaved changes"
+  it: "Modifiche non salvate"
+unsaved_text:
+  en: "Save the changes to “{name}”?"
+  it: "Salvare le modifiche a “{name}”?"
+error_title:
+  en: "Error"
+  it: "Errore"
+open_failed:
+  en: "Could not open the file:\n{error}"
+  it: "Impossibile aprire il file:\n{error}"
+save_failed:
+  en: "Could not save the file:\n{error}"
+  it: "Impossibile salvare il file:\n{error}"
+edit_failed:
+  en: "The change could not be applied:\n{error}"
+  it: "Impossibile applicare la modifica:\n{error}"
+page_status:
+  en: "Page {page} of {count}"
+  it: "Pagina {page} di {count}"
+saved:
+  en: "Saved {path}"
+  it: "Salvato {path}"
+image_only_hint:
+  en: "This page has no editable text: use Tools ▸ Make Scan Editable."
+  it: "Questa pagina non ha testo modificabile: usa Strumenti ▸ Rendi modificabile la scansione."

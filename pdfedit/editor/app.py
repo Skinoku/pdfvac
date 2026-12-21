@@ -1,0 +1,356 @@
+"""Main window of the PDF editor."""
+from __future__ import annotations
+
+import sys
+import tempfile
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QSettings, Qt, QThread, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QKeySequence, QTextCharFormat
+from PySide6.QtWidgets import (QApplication, QColorDialog, QDoubleSpinBox, QFileDialog, QFontComboBox, QInputDialog,
+                               QLabel, QMainWindow, QMessageBox, QProgressDialog, QToolBar)
+
+from .document import EditableDocument
+from .i18n import tr
+from .view import S, PageView
+
+
+class _ClearScanJob(QObject):
+    progress = Signal(int, int)
+    finished = Signal(object, object)  # stats, error
+
+    def __init__(self, src: Path, dst: Path, lang: str):
+        super().__init__()
+        self.src, self.dst, self.lang = src, dst, lang
+
+    def run(self) -> None:
+        from ..clearscan import Options, convert
+        try:
+            stats = convert(self.src, self.dst, Options(lang=self.lang), progress=self.progress.emit)
+            self.finished.emit(stats, None)
+        except Exception as e:  # noqa: BLE001 - reported in the UI
+            self.finished.emit(None, e)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.settings = QSettings("pdfvac", "pdfedit")
+        self.doc: EditableDocument | None = None
+        self.view = PageView(self)
+        self.setCentralWidget(self.view)
+        self.page_label = QLabel()
+        self.zoom_label = QLabel()
+        self.statusBar().addPermanentWidget(self.page_label)
+        self.statusBar().addPermanentWidget(self.zoom_label)
+        self._build_actions()
+        self._build_toolbars()
+        self.view.pageChanged.connect(lambda p, n: self.page_label.setText(tr("page_status", page=p + 1, count=n)))
+        self.view.zoomChanged.connect(lambda z: self.zoom_label.setText(f"{z * 100:.0f}%"))
+        self.view.editingChanged.connect(self._editing_changed)
+        self.view.formatChanged.connect(self._show_format)
+        self.view.documentChanged.connect(self._update_state)
+        self.view.failed.connect(lambda msg: QMessageBox.warning(self, tr("error_title"), tr("edit_failed", error=msg)))
+        self._editing_changed(False)
+        self._update_state()
+        self.resize(1100, 900)
+        self._job = None
+
+    # --- setup ---------------------------------------------------------------------------
+
+    def _action(self, key, slot, shortcut=None, icon=None, checkable=False) -> QAction:
+        a = QAction(QIcon.fromTheme(icon) if icon else QIcon(), tr(key), self)
+        if shortcut:
+            a.setShortcut(shortcut)
+        a.setCheckable(checkable)
+        a.triggered.connect(slot)
+        return a
+
+    def _build_actions(self) -> None:
+        K = QKeySequence.StandardKey
+        self.a_open = self._action("open", self.open_dialog, K.Open, "document-open")
+        self.a_save = self._action("save", self.save, K.Save, "document-save")
+        self.a_save_as = self._action("save_as", self.save_as, K.SaveAs, "document-save-as")
+        self.a_quit = self._action("quit", self.close, K.Quit, "application-exit")
+        self.a_undo = self._action("undo", self.undo, K.Undo, "edit-undo")
+        self.a_redo = self._action("redo", self.redo, K.Redo, "edit-redo")
+        self.a_zoom_in = self._action("zoom_in", lambda: self.view.set_zoom(self.view.zoom * 1.2), K.ZoomIn, "zoom-in")
+        self.a_zoom_out = self._action("zoom_out", lambda: self.view.set_zoom(self.view.zoom / 1.2), K.ZoomOut,
+                                       "zoom-out")
+        self.a_fit = self._action("fit_width", self.view.fit_width, "Ctrl+0", "zoom-fit-width")
+        self.a_clearscan = self._action("clearscan", self.clearscan, "Ctrl+Shift+R", "scanner")
+        self.a_tool_edit = self._action("tool_edit", lambda: self.view.tool_requested("edit"), "E",
+                                        "edit-select-text", True)
+        self.a_tool_text = self._action("tool_add_text", lambda: self.view.tool_requested("add_text"), "T",
+                                        "insert-text", True)
+        tools = QActionGroup(self)
+        for a in (self.a_tool_edit, self.a_tool_text):
+            tools.addAction(a)
+        self.a_tool_edit.setChecked(True)
+        self.view.tool_requested = self._wrap_tool(self.view.tool_requested)
+
+        m = self.menuBar().addMenu(tr("menu_file"))
+        m.addActions([self.a_open, self.a_save, self.a_save_as])
+        m.addSeparator()
+        m.addAction(self.a_quit)
+        m = self.menuBar().addMenu(tr("menu_edit"))
+        m.addActions([self.a_undo, self.a_redo])
+        m.addSeparator()
+        m.addActions([self.a_tool_edit, self.a_tool_text])
+        m = self.menuBar().addMenu(tr("menu_view"))
+        m.addActions([self.a_zoom_in, self.a_zoom_out, self.a_fit])
+        m = self.menuBar().addMenu(tr("menu_tools"))
+        m.addAction(self.a_clearscan)
+
+    def _wrap_tool(self, original):
+        def set_tool(tool: str) -> None:
+            original(tool)
+            (self.a_tool_text if tool == "add_text" else self.a_tool_edit).setChecked(True)
+        return set_tool
+
+    def _build_toolbars(self) -> None:
+        main = QToolBar("main", self)
+        main.setObjectName("main")
+        main.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonFollowStyle)
+        main.addActions([self.a_open, self.a_save, self.a_undo, self.a_redo])
+        main.addSeparator()
+        main.addActions([self.a_tool_edit, self.a_tool_text])
+        main.addSeparator()
+        main.addActions([self.a_zoom_out, self.a_zoom_in, self.a_fit])
+        main.addSeparator()
+        main.addAction(self.a_clearscan)
+        self.addToolBar(main)
+
+        fmt = QToolBar("format", self)
+        fmt.setObjectName("format")
+        self.font_box = QFontComboBox()
+        self.font_box.setFontFilters(QFontComboBox.FontFilter.ScalableFonts)
+        self.font_box.currentFontChanged.connect(self._set_family)
+        self.size_box = QDoubleSpinBox()
+        self.size_box.setRange(1, 400)
+        self.size_box.setDecimals(1)
+        self.size_box.setSingleStep(0.5)
+        self.size_box.setSuffix(" pt")
+        self.size_box.setToolTip(tr("font_size"))
+        self.size_box.editingFinished.connect(self._set_size)
+        fmt.addWidget(self.font_box)
+        fmt.addWidget(self.size_box)
+        self.a_bold = self._action("bold", self._set_bold, QKeySequence.StandardKey.Bold, "format-text-bold", True)
+        self.a_italic = self._action("italic", self._set_italic, QKeySequence.StandardKey.Italic,
+                                     "format-text-italic", True)
+        self.a_color = self._action("color", self._set_color, None, "format-text-color")
+        fmt.addActions([self.a_bold, self.a_italic, self.a_color])
+        fmt.addSeparator()
+        self.align_actions = {}
+        group = QActionGroup(self)
+        for key, icon in (("left", "format-justify-left"), ("center", "format-justify-center"),
+                          ("right", "format-justify-right"), ("justify", "format-justify-fill")):
+            a = self._action(f"align_{key}", lambda _=False, k=key: self.view.set_alignment(k), None, icon, True)
+            group.addAction(a)
+            fmt.addAction(a)
+            self.align_actions[key] = a
+        self.addToolBarBreak()
+        self.addToolBar(fmt)
+        self.format_bar = fmt
+
+    # --- formatting ----------------------------------------------------------------------
+
+    def _editing_changed(self, editing: bool) -> None:
+        self.format_bar.setEnabled(editing)
+
+    def _show_format(self, fmt: QTextCharFormat, align: str) -> None:
+        f = fmt.font()
+        for w in (self.font_box, self.size_box):
+            w.blockSignals(True)
+        self.font_box.setCurrentFont(QFont(f.family()))
+        self.size_box.setValue((f.pixelSize() if f.pixelSize() > 0 else 11 * S) / S)
+        for w in (self.font_box, self.size_box):
+            w.blockSignals(False)
+        self.a_bold.setChecked(f.bold())
+        self.a_italic.setChecked(f.italic())
+        self.align_actions[align].setChecked(True)
+
+    def _merge(self, **props) -> None:
+        fmt = QTextCharFormat()
+        if "family" in props:
+            fmt.setFontFamilies([props["family"]])
+        if "size" in props:
+            f = QFont()
+            f.setPixelSize(max(1, round(props["size"] * S)))
+            fmt.setProperty(QTextCharFormat.Property.FontPixelSize, f.pixelSize())
+        if "bold" in props:
+            fmt.setFontWeight(QFont.Weight.Bold if props["bold"] else QFont.Weight.Normal)
+        if "italic" in props:
+            fmt.setFontItalic(props["italic"])
+        if "color" in props:
+            fmt.setForeground(props["color"])
+        self.view.merge_format(fmt)
+
+    def _set_family(self, font: QFont) -> None:
+        if self.doc and font.family() in self.doc.catalog.families:
+            self._merge(family=font.family())
+
+    def _set_size(self) -> None:
+        self._merge(size=self.size_box.value())
+
+    def _set_bold(self, on: bool) -> None:
+        self._merge(bold=on)
+
+    def _set_italic(self, on: bool) -> None:
+        self._merge(italic=on)
+
+    def _set_color(self) -> None:
+        c = QColorDialog.getColor(QColor(0, 0, 0), self, tr("color"))
+        if c.isValid():
+            self._merge(color=c)
+
+    # --- document ------------------------------------------------------------------------
+
+    def _update_state(self) -> None:
+        has = self.doc is not None
+        for a in (self.a_save, self.a_save_as, self.a_zoom_in, self.a_zoom_out, self.a_fit, self.a_clearscan,
+                  self.a_tool_edit, self.a_tool_text):
+            a.setEnabled(has)
+        self.a_undo.setEnabled(has and (self.doc.can_undo() or bool(self.view.editor)))
+        self.a_redo.setEnabled(has and (self.doc.can_redo() or bool(self.view.editor)))
+        title = tr("app_title")
+        if has:
+            title = f"{'• ' if self.doc.modified else ''}{self.doc.name} — {title}"
+        self.setWindowTitle(title)
+
+    def open_dialog(self) -> None:
+        start = self.settings.value("last_dir", str(Path.home()))
+        path, _ = QFileDialog.getOpenFileName(self, tr("open"), start, tr("open_filter"))
+        if path:
+            self.open(Path(path))
+
+    def open(self, path: Path) -> None:
+        if not self._confirm_discard():
+            return
+        try:
+            if path.suffix.lower() != ".pdf":
+                import pymupdf
+                with pymupdf.open(path) as img:
+                    doc = EditableDocument(img.convert_to_pdf(), name=path.stem + ".pdf")
+            else:
+                doc = EditableDocument(path)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, tr("error_title"), tr("open_failed", error=e))
+            return
+        self.settings.setValue("last_dir", str(path.parent))
+        self._set_doc(doc)
+
+    def _set_doc(self, doc: EditableDocument) -> None:
+        self.doc = doc
+        self.view.set_document(doc)
+        self._update_state()
+        if doc.page_count and not any(doc.blocks(p) for p in range(min(3, doc.page_count))):
+            self.statusBar().showMessage(tr("image_only_hint"), 15000)
+
+    def save(self) -> bool:
+        if not self.doc:
+            return False
+        if self.doc.path is None:
+            return self.save_as()
+        return self._save_to(self.doc.path)
+
+    def save_as(self) -> bool:
+        if not self.doc:
+            return False
+        start = str(self.doc.path or Path(self.settings.value("last_dir", str(Path.home()))) / self.doc.name)
+        path, _ = QFileDialog.getSaveFileName(self, tr("save_as"), start, tr("pdf_filter"))
+        if not path:
+            return False
+        if not path.lower().endswith(".pdf"):
+            path += ".pdf"
+        return self._save_to(Path(path))
+
+    def _save_to(self, path: Path) -> bool:
+        self.view.commit_edit()
+        try:
+            self.doc.save(path)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, tr("error_title"), tr("save_failed", error=e))
+            return False
+        self.statusBar().showMessage(tr("saved", path=path), 5000)
+        self._update_state()
+        return True
+
+    def undo(self) -> None:
+        if self.view.undo_text():
+            return
+        if self.doc and (pno := self.doc.undo()) is not None:
+            self.view.refresh(pno)
+
+    def redo(self) -> None:
+        if self.view.redo_text():
+            return
+        if self.doc and (pno := self.doc.redo()) is not None:
+            self.view.refresh(pno)
+
+    def _confirm_discard(self) -> bool:
+        self.view.commit_edit()
+        if not self.doc or not self.doc.modified:
+            return True
+        ans = QMessageBox.question(self, tr("unsaved_title"), tr("unsaved_text", name=self.doc.name),
+                                   QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
+                                   | QMessageBox.StandardButton.Cancel)
+        if ans == QMessageBox.StandardButton.Save:
+            return self.save()
+        return ans == QMessageBox.StandardButton.Discard
+
+    def closeEvent(self, event) -> None:
+        if self._confirm_discard():
+            event.accept()
+        else:
+            event.ignore()
+
+    # --- ClearScan -----------------------------------------------------------------------
+
+    def clearscan(self) -> None:
+        if not self.doc or self._job:
+            return
+        lang, ok = QInputDialog.getText(self, tr("clearscan"), tr("clearscan_langs"),
+                                        text=self.settings.value("ocr_lang", "ita+eng"))
+        if not ok or not lang.strip():
+            return
+        self.settings.setValue("ocr_lang", lang.strip())
+        self.view.commit_edit()
+        tmpdir = Path(tempfile.mkdtemp(prefix="pdfedit-"))
+        src, dst = tmpdir / "source.pdf", tmpdir / "editable.pdf"
+        src.write_bytes(self.doc.doc.tobytes(garbage=1))
+        self._progress = QProgressDialog(tr("clearscan_running"), None, 0, self.doc.page_count, self)
+        self._progress.setWindowModality(Qt.WindowModality.WindowModal)
+        self._progress.setMinimumDuration(0)
+        self._job = _ClearScanJob(src, dst, lang.strip())
+        self._thread = QThread(self)
+        self._job.moveToThread(self._thread)
+        self._thread.started.connect(self._job.run)
+        self._job.progress.connect(lambda done, total: self._progress.setValue(done))
+        self._job.finished.connect(self._clearscan_done)
+        self._thread.start()
+
+    def _clearscan_done(self, stats, error) -> None:
+        self._thread.quit()
+        self._thread.wait()
+        self._progress.close()
+        job, self._job = self._job, None
+        if error:
+            QMessageBox.critical(self, tr("error_title"), str(error))
+            return
+        name = Path(self.doc.name).stem + "_editable.pdf"
+        doc = EditableDocument(job.dst.read_bytes(), name=name)
+        doc.modified = True
+        self._set_doc(doc)
+        self.statusBar().showMessage(tr("clearscan_done", **stats), 10000)
+
+
+def main(argv: list[str] | None = None) -> int:
+    app = QApplication.instance() or QApplication(sys.argv[:1])
+    app.setApplicationName("pdfedit")
+    app.setOrganizationName("pdfvac")
+    win = MainWindow()
+    win.show()
+    if argv:
+        win.open(Path(argv[0]))
+    return app.exec()
