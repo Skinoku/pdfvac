@@ -12,6 +12,7 @@ from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontDatabase, QImage
 from PySide6.QtWidgets import (QGraphicsItem, QGraphicsRectItem, QGraphicsScene, QGraphicsTextItem,
                                QGraphicsView, QStyle, QStyleOptionGraphicsItem)
 
+from .areas import AreaMode
 from .document import EditableDocument, ImageRef, TextBlock
 from .typeset import BREAK, Frame, Para, Span, break_text
 
@@ -540,12 +541,14 @@ class PageView(QGraphicsView):
         self.zoom = 1.0
         self.tool = "edit"
         self.editor: TextFrame | None = None
+        self.areas: AreaMode | None = None
         self.verticalScrollBar().valueChanged.connect(self._report_page)
 
     # --- document ------------------------------------------------------------------------
 
     def set_document(self, doc: EditableDocument) -> None:
         self.editor = None
+        self.end_areas()
         self.scene().clear()
         self.doc = doc
         for face in doc.recreated:
@@ -713,6 +716,26 @@ class PageView(QGraphicsView):
                 self.editor.text.document().redo()
             return True
         return False
+
+    # --- ClearScan areas -----------------------------------------------------------------
+
+    def begin_areas(self, base: bool) -> AreaMode:
+        self.commit_edit()
+        self.end_areas()
+        self.scene().clearSelection()
+        self.areas = AreaMode(self, base)
+        self.setFocus()
+        return self.areas
+
+    def end_areas(self) -> None:
+        if self.areas:
+            self.areas.close()
+            self.areas = None
+
+    def keyPressEvent(self, event):
+        if self.areas and self.areas.key(event.key()):
+            return
+        super().keyPressEvent(event)
 
     # --- mouse ---------------------------------------------------------------------------
 

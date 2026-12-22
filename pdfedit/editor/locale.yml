@@ -70,6 +70,45 @@ clearscan_running:
 clearscan_done:
   en: "{converted} pages converted, {copied} already editable"
   it: "{converted} pagine convertite, {copied} già modificabili"
+clearscan_areas_done:
+  en: "{converted} pages processed, {copied} left unchanged"
+  it: "{converted} pagine elaborate, {copied} lasciate invariate"
+group_scope:
+  en: "What to convert"
+  it: "Cosa convertire"
+scope_whole:
+  en: "Whole document"
+  it: "Tutto il documento"
+scope_except:
+  en: "Everything except the areas I draw"
+  it: "Tutto tranne le aree che disegno"
+scope_only:
+  en: "Only the areas I draw"
+  it: "Solo le aree che disegno"
+group_rest:
+  en: "The rest of the document"
+  it: "Il resto del documento"
+rest_keep:
+  en: "Leave untouched"
+  it: "Lascia invariato"
+rest_ocr:
+  en: "Classic OCR + optimization"
+  it: "OCR classico + ottimizzazione"
+choose_areas:
+  en: "Choose Areas…"
+  it: "Scegli le aree…"
+areas_hint_except:
+  en: " Drag to mark the areas to exclude (red). Right-click a page to invert it. "
+  it: " Trascina per segnare le aree da escludere (rosso). Clic destro su una pagina per invertirla. "
+areas_hint_only:
+  en: " Drag to mark the areas to convert (green). Right-click a page to invert it. "
+  it: " Trascina per segnare le aree da convertire (verde). Clic destro su una pagina per invertirla. "
+areas_none:
+  en: "Nothing is marked for ClearScan: draw at least one area."
+  it: "Non c'è nulla da convertire con ClearScan: disegna almeno un'area."
+invert_page:
+  en: "&Invert this page"
+  it: "&Inverti questa pagina"
 bold:
   en: "Bold"
   it: "Grassetto"

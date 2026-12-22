@@ -7,9 +7,11 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QSettings, Qt, QThread, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QKeySequence, QTextCharFormat
-from PySide6.QtWidgets import (QApplication, QColorDialog, QDoubleSpinBox, QFileDialog, QFontComboBox, QInputDialog,
-                               QLabel, QMainWindow, QMenu, QMessageBox, QProgressDialog, QToolBar, QToolButton)
+from PySide6.QtWidgets import (QApplication, QColorDialog, QDoubleSpinBox, QFileDialog, QFontComboBox, QLabel,
+                               QMainWindow, QMenu, QMessageBox, QProgressDialog, QToolBar, QToolButton)
 
+from ..areas import PageAreas, visible_box
+from .areas import ClearScanDialog
 from .document import EditableDocument
 from .i18n import tr
 from .pdfvac_tools import OcrDialog, OptimizeDialog, RunDialog, ToolDialog
@@ -22,13 +24,17 @@ class _ClearScanJob(QObject):
     progress = Signal(int, int)
     finished = Signal(object, object)  # stats, error
 
-    def __init__(self, src: Path, dst: Path, lang: str, handwriting: str):
+    def __init__(self, src: Path, dst: Path, lang: str, handwriting: str, areas: list[PageAreas] | None = None,
+                 rest: str = "keep"):
         super().__init__()
         self.src, self.dst, self.lang, self.handwriting = src, dst, lang, handwriting
+        self.areas, self.rest = areas, rest
 
     def run(self) -> None:
         from ..clearscan import Options, convert
         try:
+            if self.areas:
+                raise NotImplementedError("processing of selected areas")
             stats = convert(self.src, self.dst, Options(lang=self.lang, handwriting=self.handwriting),
                             progress=self.progress.emit)
             self.finished.emit(stats, None)
@@ -176,6 +182,20 @@ class MainWindow(QMainWindow):
         self.addToolBar(fmt)
         self.format_bar = fmt
 
+        bar = QToolBar("areas", self)
+        bar.setObjectName("areas")
+        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.areas_label = QLabel()
+        bar.addWidget(self.areas_label)
+        self.a_areas_start = self._action("start", self._start_areas, None, "media-playback-start")
+        self.a_areas_cancel = self._action("cancel", self._end_areas, None, "dialog-cancel")
+        bar.addActions([self.a_areas_start, self.a_areas_cancel])
+        self.addToolBarBreak()
+        self.addToolBar(bar)
+        bar.toggleViewAction().setVisible(False)
+        bar.hide()
+        self.areas_bar = bar
+
     # --- formatting ----------------------------------------------------------------------
 
     def _editing_changed(self, editing: bool) -> None:
@@ -231,11 +251,16 @@ class MainWindow(QMainWindow):
 
     def _update_state(self) -> None:
         has = self.doc is not None
-        for a in (self.a_save, self.a_save_as, self.a_zoom_in, self.a_zoom_out, self.a_fit, self.a_clearscan,
-                  self.a_tool_edit, self.a_tool_text):
+        areas = self.view.areas
+        for a in (self.a_zoom_in, self.a_zoom_out, self.a_fit):
             a.setEnabled(has)
-        self.a_undo.setEnabled(has and (self.doc.can_undo() or bool(self.view.editor)))
-        self.a_redo.setEnabled(has and (self.doc.can_redo() or bool(self.view.editor)))
+        for a in (self.a_save, self.a_save_as, self.a_clearscan, self.a_tool_edit, self.a_tool_text):
+            a.setEnabled(has and not areas)
+        for a in (self.a_open, self.a_ocr, self.a_optimize):
+            a.setEnabled(not areas)
+        history = areas.selection if areas else self.doc
+        self.a_undo.setEnabled(has and (history.can_undo() or bool(self.view.editor)))
+        self.a_redo.setEnabled(has and (history.can_redo() or bool(self.view.editor)))
         title = tr("app_title")
         if has:
             title = f"{'• ' if self.doc.modified else ''}{self.doc.name} — {title}"
@@ -300,12 +325,18 @@ class MainWindow(QMainWindow):
         return True
 
     def undo(self) -> None:
+        if self.view.areas:
+            self.view.areas.undo()
+            return
         if self.view.undo_text():
             return
         if self.doc and (pno := self.doc.undo()) is not None:
             self.view.refresh(pno)
 
     def redo(self) -> None:
+        if self.view.areas:
+            self.view.areas.redo()
+            return
         if self.view.redo_text():
             return
         if self.doc and (pno := self.doc.redo()) is not None:
@@ -348,11 +379,35 @@ class MainWindow(QMainWindow):
     def clearscan(self) -> None:
         if not self.doc or self._job:
             return
-        lang, ok = QInputDialog.getText(self, tr("clearscan"), tr("clearscan_langs"),
-                                        text=self.settings.value("ocr_lang", "ita+eng"))
-        if not ok or not lang.strip():
+        dialog = ClearScanDialog(self)
+        if not dialog.exec():
             return
-        self.settings.setValue("ocr_lang", lang.strip())
+        self._lang, self._rest = dialog.lang.text().strip(), dialog.rest.value()
+        scope = dialog.scope.value()
+        if scope == "whole":
+            self._run_clearscan()
+            return
+        areas = self.view.begin_areas(base=scope == "except")
+        areas.changed.connect(self._update_state)
+        self.areas_label.setText(tr(f"areas_hint_{scope}"))
+        self.areas_bar.show()
+        self._update_state()
+
+    def _end_areas(self) -> None:
+        self.view.end_areas()
+        self.areas_bar.hide()
+        self._update_state()
+
+    def _start_areas(self) -> None:
+        pages = self.view.areas.selection.pages
+        states = [a.states(visible_box(self.doc.doc[pno])) for pno, a in enumerate(pages)]
+        if not any(True in s for s in states):
+            QMessageBox.information(self, tr("clearscan").replace("&", ""), tr("areas_none"))
+            return
+        self._end_areas()
+        self._run_clearscan(pages if any(False in s for s in states) else None)
+
+    def _run_clearscan(self, areas: list[PageAreas] | None = None) -> None:
         self.view.commit_edit()
         tmpdir = Path(tempfile.mkdtemp(prefix="pdfedit-"))
         src, dst = tmpdir / "source.pdf", tmpdir / "editable.pdf"
@@ -361,7 +416,7 @@ class MainWindow(QMainWindow):
         self._progress.setWindowModality(Qt.WindowModality.WindowModal)
         self._progress.setMinimumDuration(0)
         handwriting = next(m for m, a in self.handwriting_actions.items() if a.isChecked())
-        self._job = _ClearScanJob(src, dst, lang.strip(), handwriting)
+        self._job = _ClearScanJob(src, dst, self._lang, handwriting, areas, self._rest)
         self._thread = QThread(self)
         self._job.moveToThread(self._thread)
         self._thread.started.connect(self._job.run)
@@ -381,7 +436,7 @@ class MainWindow(QMainWindow):
         doc = EditableDocument(job.dst.read_bytes(), name=name)
         doc.modified = True
         self._set_doc(doc)
-        self.statusBar().showMessage(tr("clearscan_done", **stats), 10000)
+        self.statusBar().showMessage(tr("clearscan_areas_done" if job.areas else "clearscan_done", **stats), 10000)
 
 
 def main(argv: list[str] | None = None) -> int:
