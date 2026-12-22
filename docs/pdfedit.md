@@ -25,10 +25,11 @@ python -m pdfedit clearscan scan.pdf --background keep   # keep paper texture
 
 - `tesseract` with the language data you use (`tesseract-data-ita`, `tesseract-data-eng`; `osd` for orientation)
 - Python packages: `pymupdf numpy opencv-python-headless fonttools uharfbuzz pillow`
-- Fonts: matching picks from the common document families installed on the
-  system (Times New Roman, Arial, Calibri, Cambria, Georgia, Verdana, Garamond,
-  …, or their metric-compatible Liberation/Carlito/Caladea equivalents); see
-  `DEFAULT_FAMILIES` in `pdfedit/fonts.py`.
+- Fonts: matching uses every installed TrueType/OpenType font with Latin
+  letters, including light, black and condensed cuts and the named instances of
+  variable fonts. Between look-alikes the common document families win
+  (`DEFAULT_FAMILIES` in `pdfedit/fonts.py`). Type 1 and bitmap fonts are not
+  used: they cannot be embedded this way.
 
 ## How it works
 
@@ -45,11 +46,20 @@ python -m pdfedit clearscan scan.pdf --background keep   # keep paper texture
    plus width agreement. Family per paragraph, style (bold/italic) per word,
    size from word widths (cross-checked against ink height), snapped to the
    page's dominant sizes and to half points.
-5. **Background**: the recognized text is painted out; what remains is either
+5. **Font verification**: all occurrences of each letter are averaged, which
+   cancels the scan's noise, and the outlines are compared with every installed
+   font. This corrects the word-by-word choice, including text squeezed or
+   stretched by a word processor, and tells when no installed font fits.
+6. **Font recreation**: a font that is not installed is rebuilt from those
+   averages as a TrueType font (outlines, spacing), shared by all pages.
+   Characters the scan does not contain come from the closest installed font,
+   except accented letters, which reuse the scanned letter.
+7. **Background**: the recognized text is painted out; what remains is either
    nothing (plain paper), separate figure images (JPEG for photos, lossless for
    line art) or a single low-resolution background image.
-6. **PDF**: text is written per line with exact word positions (`TJ`), fonts
-   are embedded as CID subsets with `ToUnicode`, paragraphs and figures are
+8. **PDF**: text is written per line with exact word positions (`TJ`), fonts
+   are embedded as CID subsets with `ToUnicode` (recreated fonts whole, so later
+   edits can use every character), paragraphs and figures are
    tagged (`/P`, `/Figure`) so editors and screen readers see the structure.
 
 Words that cannot be trusted (low OCR confidence or no plausible font match)
@@ -59,7 +69,10 @@ stay in the image and get invisible text on top, as Acrobat does with its
 ## Limitations
 
 - Light text on dark backgrounds is not recognized as text (it stays in the image).
-- Fonts not installed on the system are approximated by the closest installed family.
+- A font is recreated only when the page shows at least 8 different letters of
+  it (on rough scans, each at least 3 times); shorter texts use the closest
+  installed font.
+- On rough scans (fax, 1-bit) look-alike fonts cannot always be told apart.
 - Vertical and rotated text lines inside an upright page are not reconstructed.
 
 ## Editor
@@ -91,6 +104,8 @@ A PySide6 editor for born-digital PDFs and ClearScan output. Images
   the block and the right handle to change its width. Esc or a click outside
   applies the change: the old glyphs are redacted and the new text is
   typeset with HarfBuzz into fresh subset fonts.
+- **Recreated fonts.** Fonts ClearScan rebuilt from the scan (`ScanFont …`) are
+  read back from the PDF, so edited text keeps them even on another computer.
 - **Formatting.** Font family (any installed font), size, bold, italic,
   colour and alignment, on the selection or on the word under the cursor.
 - **Add text** (`T`): click where the first line should start.

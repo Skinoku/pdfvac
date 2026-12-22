@@ -12,6 +12,7 @@ from pathlib import Path
 import pymupdf
 
 from ..fonts import FontCatalog, FontFace, metrics
+from ..recreate import PREFIX, load_face
 from ..writer import FontSet
 from .typeset import BREAK, Frame, Para, Span, flatten, typeset
 
@@ -61,15 +62,9 @@ class FontResolver:
 
     def _ps_index(self) -> dict[str, FontFace]:
         if not self._by_ps:
-            # the curated families are the ones ClearScan writes
-            for fam in FontCatalog.system().families:
-                if fam not in self.catalog.families:
-                    continue
-                for b in (False, True):
-                    for i in (False, True):
-                        if self.catalog.has_style(fam, b, i):
-                            face = self.catalog.face(fam, b, i)
-                            self._by_ps[metrics(face).ps_name.lower()] = face
+            # the matching catalog comes first: its families are the ones ClearScan writes
+            for face in [*FontCatalog.system().faces, *self.catalog.faces]:
+                self._by_ps.setdefault(face.postscript_name.lower(), face)
         return self._by_ps
 
     def resolve(self, pdf_name: str, flags: int) -> FontFace:
@@ -328,6 +323,18 @@ def _build_block(pno: int, lines: list[TextLine], fonts: FontSet) -> TextBlock:
     return TextBlock(pno, rect, lines, paras, frame)
 
 
+def _recreated_faces(doc: pymupdf.Document) -> list[FontFace]:
+    """The fonts ClearScan rebuilt from the scan: only the PDF has them."""
+    faces = []
+    for xref in range(1, doc.xref_length()):
+        if doc.xref_get_key(xref, "BaseFont")[1].startswith(f"/{PREFIX}-") \
+                and doc.xref_get_key(xref, "Subtype")[1] == "/Type0":
+            data = doc.extract_font(xref)[3]
+            if data:
+                faces.append(load_face(data))
+    return faces
+
+
 class EditableDocument:
     def __init__(self, source: str | Path | bytes, name: str | None = None):
         if isinstance(source, (bytes, bytearray)):
@@ -339,7 +346,8 @@ class EditableDocument:
         if not self.doc.is_pdf:
             raise ValueError("not a PDF")
         self.name = name or (self.path.name if self.path else "untitled.pdf")
-        self.catalog = FontCatalog.installed()
+        self.recreated = _recreated_faces(self.doc)
+        self.catalog = FontCatalog.installed().with_faces(self.recreated)
         self.fonts = FontResolver(self.catalog)
         self._measure = FontSet(self.catalog)
         self._undo: list[_Step] = []

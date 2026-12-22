@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from .fonts import FontFace
+
+if TYPE_CHECKING:
+    from .glyphs import GlyphSet
 
 Box = tuple[int, int, int, int]  # x0, y0, x1, y1 (exclusive)
 RGB = tuple[int, int, int]
@@ -19,6 +23,7 @@ class Word:
     color: RGB = (0, 0, 0)
     origin_x: float = 0.0  # pen position of the first glyph
     suspect: bool = False  # kept as image, emitted as invisible text
+    anchors: list[tuple[int, float]] = field(default_factory=list)  # (character index, x of its ink centroid)
 
 
 @dataclass
@@ -61,6 +66,17 @@ class Rule:
 
 
 @dataclass
+class UnknownFont:
+    """Text in a font that isn't installed; `face` is the closest one."""
+    face: FontFace
+    glyphs: GlyphSet
+    lines: list[tuple[Line, list[Word]]]
+    size: float = 1.0  # scanned glyphs relative to that face's at the lines' font size
+    blur: float = 0.0  # the scanner's, px of the averaged glyphs
+    limit: float | None = None  # too few letters to rebuild: only joins a font closer than this
+
+
+@dataclass
 class PageLayout:
     width: int
     height: int
@@ -69,4 +85,5 @@ class PageLayout:
     figures: list[Figure] = field(default_factory=list)
     rules: list[Rule] = field(default_factory=list)
     background: Figure | None = None
+    unknown: list[UnknownFont] = field(default_factory=list)
     paper: RGB = (255, 255, 255)

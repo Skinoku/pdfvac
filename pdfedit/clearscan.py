@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 import pymupdf
 
-from . import imaging, layout, match, ocr, regions
+from . import glyphs, imaging, layout, match, ocr, recreate, regions
 from .fonts import FontCatalog
 from .model import PageLayout, Word
 from .writer import PdfBuilder
@@ -125,7 +125,10 @@ def _build(rec: _Recognized, dpi: float, opts: Options) -> PageLayout:
             for w in ln.words:
                 if (s := match.measure(w, dark, ink, ln.box)) is not None:
                     samples[id(w)] = s
-    match.assign(paragraphs, samples, catalog, dpi)
+    ranking = match.assign(paragraphs, samples, catalog, dpi)
+    page.unknown = glyphs.identify(paragraphs, dark, catalog, ranking, dpi)
+    # their glyphs repeat like type does: printed text, however far from every installed font
+    printed = {wid for u in page.unknown if u.limit is None for wid, fit in u.glyphs.fit.items() if fit <= glyphs.MAX_FIT}
 
     text_mask = np.zeros(ink.shape, bool)
     soft = norm < 235
@@ -133,7 +136,7 @@ def _build(rec: _Recognized, dpi: float, opts: Options) -> PageLayout:
     for p in paragraphs:
         for ln in p.lines:
             for w in ln.words:
-                w.suspect = _is_suspect(w, samples.get(id(w)), ln.size_px, opts)
+                w.suspect = id(w) not in printed and _is_suspect(w, samples.get(id(w)), ln.size_px, opts)
                 if not w.suspect:
                     x0, y0, x1, y1 = _union(w.box, w.ink)
                     x0, y0, x1, y1 = max(0, x0 - pad), max(0, y0 - pad), x1 + pad, y1 + pad
@@ -202,6 +205,8 @@ def _snap(c: np.ndarray) -> tuple[int, int, int]:
 
 def _work(args) -> tuple[int, PageLayout | None, int, float, float]:
     path, pno, opts, single_thread = args
+    if single_thread:
+        cv2.setNumThreads(1)
     with pymupdf.open(path) as doc:
         page = doc[pno]
         if not opts.force and not page_needs_clearscan(page):
@@ -250,8 +255,9 @@ def _convert(src: Path, dst: Path, opts: Options, catalog: FontCatalog, pages: l
                 if progress:
                     progress(done, len(pages))
 
+    recreated = recreate.recreate([r[1] for _, r in sorted(results.items()) if r[1] is not None])
     builder = PdfBuilder(catalog, opts.lang)
-    stats = {"converted": 0, "copied": 0}
+    stats = {"converted": 0, "copied": 0, "recreated": len(recreated)}
     for pno in pages:
         _, layout, _, w, h = results[pno]
         if layout is None:

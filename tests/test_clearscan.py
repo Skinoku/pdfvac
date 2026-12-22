@@ -11,7 +11,7 @@ def _run(tmp_path, pdf, lang, **scan_args):
     src.write_bytes(scan(pdf, **scan_args))
     out = tmp_path / "out.pdf"
     stats = convert(src, out, Options(lang=lang, jobs=1))
-    assert stats == {"converted": 1, "copied": 0}
+    assert stats == {"converted": 1, "copied": 0, "recreated": 0}
     return src, out
 
 

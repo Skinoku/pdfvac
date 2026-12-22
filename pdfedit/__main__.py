@@ -58,8 +58,8 @@ def main(argv: list[str] | None = None) -> int:
     except OcrError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    print(f"\n{dst}: {stats['converted']} pages converted, {stats['copied']} copied unchanged "
-          f"({time.monotonic() - t0:.1f}s)", file=sys.stderr)
+    print(f"\n{dst}: {stats['converted']} pages converted, {stats['copied']} copied unchanged, "
+          f"{stats['recreated']} fonts recreated from the scan ({time.monotonic() - t0:.1f}s)", file=sys.stderr)
     return 0
 
 

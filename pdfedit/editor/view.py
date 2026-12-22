@@ -6,7 +6,7 @@ import re
 
 import pymupdf
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QPen,
+from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontDatabase, QImage, QKeySequence, QPainter, QPainterPath, QPen,
                            QPixmap, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat,
                            QTransform)
 from PySide6.QtWidgets import (QGraphicsItem, QGraphicsRectItem, QGraphicsScene, QGraphicsTextItem,
@@ -548,6 +548,8 @@ class PageView(QGraphicsView):
         self.editor = None
         self.scene().clear()
         self.doc = doc
+        for face in doc.recreated:
+            QFontDatabase.addApplicationFont(face.path)
         self.pages = []
         y = PAGE_GAP
         width = max(doc.page_rect(i).width for i in range(doc.page_count))

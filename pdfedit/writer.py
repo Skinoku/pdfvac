@@ -1,7 +1,6 @@
 """Builds the editable PDF: real text in embedded subset fonts, images and vector rules, tagged."""
 from __future__ import annotations
 
-import functools
 import io
 import logging
 import zlib
@@ -12,7 +11,7 @@ import uharfbuzz as hb
 from fontTools import subset
 from fontTools.ttLib import TTFont
 
-from .fonts import FontCatalog, FontFace, metrics
+from .fonts import FontCatalog, FontFace, font_file, hb_font, metrics
 from .model import Figure, Line, PageLayout, Word
 
 logging.getLogger("fontTools.subset").setLevel(logging.ERROR)
@@ -21,12 +20,6 @@ _LIGATURES = str.maketrans({"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\uf
                             "\ufb05": "st", "\ufb06": "st"})
 _FEATURES = {"kern": True, "liga": False, "clig": False, "dlig": False, "calt": False}
 LANGS = {"eng": "en", "ita": "it", "deu": "de", "fra": "fr", "spa": "es", "por": "pt", "nld": "nl"}
-
-
-@functools.lru_cache(maxsize=None)
-def _hb_font(path: str, index: int) -> hb.Font:
-    with open(path, "rb") as fh:
-        return hb.Font(hb.Face(hb.Blob(fh.read()), index))
 
 
 @dataclass
@@ -41,8 +34,8 @@ class EmbeddedFont:
     face: FontFace
     name: str  # resource name
     to_unicode: dict[int, str] = field(default_factory=dict)  # original gid -> text
-    remap: dict[int, int] = field(default_factory=dict)  # original gid -> embedded gid
-    widths: dict[int, int] = field(default_factory=dict)  # embedded gid -> width /1000 em
+    remap: dict[int, int] = field(default_factory=dict)  # original gid -> code in the PDF text
+    widths: dict[int, int] = field(default_factory=dict)  # code -> width /1000 em
     xref: int = 0
 
 
@@ -72,7 +65,7 @@ class FontSet:
         buf = hb.Buffer()
         buf.add_str(text)
         buf.guess_segment_properties()
-        hb.shape(_hb_font(face.path, face.index), buf, _FEATURES)
+        hb.shape(hb_font(*font_file(face)), buf, _FEATURES)
         infos, pos = buf.glyph_infos, buf.glyph_positions
         if not allow_missing and any(i.codepoint == 0 for i in infos):
             return None
@@ -91,7 +84,8 @@ class FontSet:
 
 
 def _subset(face: FontFace, gids: list[int]) -> tuple[bytes, dict[int, int], TTFont]:
-    font = TTFont(face.path, fontNumber=face.index)
+    path, index = font_file(face)
+    font = TTFont(path, fontNumber=index)
     order = font.getGlyphOrder()
     names = [order[g] for g in gids]
     opts = subset.Options()
@@ -99,7 +93,10 @@ def _subset(face: FontFace, gids: list[int]) -> tuple[bytes, dict[int, int], TTF
     opts.hinting = False
     opts.notdef_outline = True
     opts.name_IDs = [0, 1, 2, 3, 4, 5, 6]
-    opts.drop_tables += ["DSIG", "GSUB", "GPOS", "GDEF", "kern", "BASE", "JSTF", "MATH"]
+    # dropped up front: parsing a CJK font's layout tables takes seconds
+    for tag in ("DSIG", "GSUB", "GPOS", "GDEF", "kern", "BASE", "JSTF", "MATH"):
+        if tag in font:
+            del font[tag]
     sub = subset.Subsetter(opts)
     sub.populate(glyphs=names)
     sub.subset(font)
@@ -146,16 +143,37 @@ def _new_object(doc: pymupdf.Document, body: str) -> int:
     return xref
 
 
+def _find_font(doc: pymupdf.Document, psname: str) -> int:
+    for xref in range(1, doc.xref_length()):
+        if doc.xref_get_key(xref, "Subtype")[1] == "/Type0" and doc.xref_get_key(xref, "BaseFont")[1] == f"/{psname}":
+            return xref
+    return 0
+
+
 def _embed_font(doc: pymupdf.Document, ef: EmbeddedFont) -> None:
     m = metrics(ef.face)
-    used = sorted(set(ef.to_unicode) | {0})
-    data, ef.remap, sub = _subset(ef.face, used)
+    if ef.face.recreated:
+        with open(ef.face.path, "rb") as fh:
+            data = fh.read()
+        sub = TTFont(io.BytesIO(data))
+        ef.remap = {g: g for g in range(len(m.advances))}
+        ef.to_unicode = {g: chr(cp) for cp, g in m.cmap.items()} | ef.to_unicode
+    else:
+        data, ef.remap, sub = _subset(ef.face, sorted(set(ef.to_unicode) | {0}))
     hmtx = sub["hmtx"].metrics
     sub_order = sub.getGlyphOrder()
     ef.widths = {gid: round(hmtx[sub_order[gid]][0] * 1000 / m.upem) for gid in ef.remap.values()}
+    if "CFF " in sub and hasattr(sub["CFF "].cff.topDictIndex[0], "ROS"):
+        # CID-keyed fonts (CJK) are addressed by the CIDs they carry, not by glyph index
+        cids = {gid: sub.getGlyphID(n) if n == ".notdef" else int(n[3:]) for gid, n in enumerate(sub_order)}
+        ef.remap = {g: cids[gid] for g, gid in ef.remap.items()}
+        ef.widths = {cids[gid]: w for gid, w in ef.widths.items()}
     k = 1000 / m.upem
     flags = 32 | (1 if ef.face.monospace else 0) | (64 if ef.face.italic else 0)
-    psname = f"{_tag(ef.face.key)}+{m.ps_name}"
+    psname = m.ps_name if ef.face.recreated else f"{_tag(ef.face.key)}+{m.ps_name}"
+    if ef.face.recreated and (xref := _find_font(doc, psname)):
+        ef.xref = xref
+        return
     bbox = " ".join(str(round(v * k)) for v in m.bbox)
     if m.is_cff:
         ff = _new_stream(doc, "<< /Subtype /OpenType >>", data)
@@ -168,7 +186,7 @@ def _embed_font(doc: pymupdf.Document, ef: EmbeddedFont) -> None:
         f"/ItalicAngle {m.italic_angle:g} /Ascent {round(m.ascent * 1000)} /Descent {round(m.descent * 1000)} "
         f"/CapHeight {round(m.cap_height * 1000)} /XHeight {round(m.x_height * 1000)} "
         f"/StemV {140 if ef.face.bold else 80} /{ff_key} {ff} 0 R >>"))
-    widths = " ".join(str(ef.widths[g]) for g in range(len(sub_order)) if g in ef.widths)
+    widths = " ".join(str(w) for _, w in sorted(ef.widths.items()))
     contiguous = sorted(ef.widths) == list(range(len(ef.widths)))
     w_array = f"[0 [{widths}]]" if contiguous else "[" + " ".join(f"{g} [{w}]" for g, w in sorted(ef.widths.items())) + "]"
     gid_map = " /CIDToGIDMap /Identity" if cid_type == "CIDFontType2" else ""

@@ -10,16 +10,18 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from .fonts import FontCatalog, FontFace, metrics
+from .fonts import DEFAULT_FAMILIES, FontCatalog, FontFace, advance, hb_font
 from .model import Line, Paragraph, Word
 
 STYLES = ((False, False), (True, False), (False, True), (True, True))
 WIDTH_WEIGHT = 1.5
 STYLE_MARGIN = 0.03  # a word leaves the paragraph's style only on clearer evidence
 PER_PARAGRAPH = 6
+COMMON = {fam for group in DEFAULT_FAMILIES for fam in group}
 FAMILY_SAMPLE = 60
 PRESELECT_SAMPLE = 16
 FINALISTS = 8
+PLAUSIBLE = 40  # families per word worth rendering, of the hundreds installed
 CMP_HEIGHT = 48.0
 CANON = 64.0
 
@@ -41,9 +43,7 @@ def _pil_font(path: str, index: int, size: float) -> ImageFont.FreeTypeFont:
 def _glyph(face: FontFace, ch: str) -> tuple[np.ndarray | None, int, int, float]:
     """(coverage, left, top relative to the pen/baseline, advance) of one character at CANON px."""
     font = _pil_font(face.path, face.index, CANON)
-    m = metrics(face)
-    # unhinted advance: FreeType's hinted one is rounded to whole pixels
-    adv = m.advances[m.gid(ch)] * CANON / m.upem
+    adv = advance(face, ch) * CANON  # FreeType's hinted one is rounded to whole pixels
     x0, y0, x1, y1 = font.getbbox(ch, anchor="ls")
     if x1 <= x0 or y1 <= y0:
         return None, 0, 0, adv
@@ -157,6 +157,27 @@ def score(s: Sample, face: FontFace, size: float | None = None) -> tuple[float, 
     return distance(s, g) + err, CANON * k, g
 
 
+@functools.lru_cache(maxsize=None)
+def _box(face: FontFace, ch: str) -> tuple[float, float, float, float, float]:
+    """x0, x1, y0, y1 of the character's ink and its advance, in em, without rasterizing it."""
+    font = hb_font(face.path, face.index)
+    ext = font.get_glyph_extents(font.get_nominal_glyph(ord(ch)) or 0)
+    u = font.face.upem
+    x0, y1 = ext.x_bearing / u, ext.y_bearing / u
+    return x0, x0 + ext.width / u, y1 + ext.height / u, y1, advance(face, ch)
+
+
+def _width_error(s: Sample, face: FontFace) -> float:
+    """The part of the score due to the word's proportions: a cheap lower bound of it."""
+    pen, x0, x1, y0, y1 = 0.0, math.inf, -math.inf, math.inf, -math.inf
+    for ch in s.word.text:
+        a, b, c, d, adv = _box(face, ch)
+        if b > a:
+            x0, x1, y0, y1 = min(x0, pen + a), max(x1, pen + b), min(y0, c), max(y1, d)
+        pen += adv
+    return WIDTH_WEIGHT * abs(math.log(s.w / s.h * (y1 - y0) / (x1 - x0))) if x1 > x0 and y1 > y0 else math.inf
+
+
 def _faces(catalog: FontCatalog, family: str) -> list[FontFace]:
     return [catalog.face(family, b, i) for b, i in STYLES if catalog.has_style(family, b, i)]
 
@@ -184,8 +205,14 @@ def rank_families(paragraph_samples: list[list[Sample]], catalog: FontCatalog) -
     if not sample:
         return catalog.families
     pre = pre[:: max(1, len(pre) // PRESELECT_SAMPLE)][:PRESELECT_SAMPLE]
-    per_word = {fam: [b[0] if (b := best_style(s, catalog, fam)) else math.inf for s in pre]
-                for fam in catalog.families}
+    bound = {fam: [min(_width_error(s, f) for f in _faces(catalog, fam)) for s in pre] for fam in catalog.families}
+    overall = set(sorted(bound, key=lambda fam: statistics.median(bound[fam]))[:PLAUSIBLE])
+    overall |= COMMON & set(bound)
+    per_word = {fam: [math.inf] * len(pre) for fam in catalog.families}
+    for i, s in enumerate(pre):
+        for fam in overall | set(sorted(bound, key=lambda fam: bound[fam][i])[:PLAUSIBLE]):
+            if b := best_style(s, catalog, fam):
+                per_word[fam][i] = b[0]
     coarse = {fam: statistics.median(v) for fam, v in per_word.items()}
     finalists = set(sorted(coarse, key=coarse.get)[:FINALISTS // 2])
     for i in range(len(pre)):  # each word's favourite, or minority fonts never reach the final
@@ -200,8 +227,10 @@ def _snap_size(px: float, dpi: float) -> float:
     return half * dpi / 72 if abs(half / pt - 1) < 0.025 else px
 
 
-def assign(paragraphs: list[Paragraph], samples: dict[int, Sample], catalog: FontCatalog, dpi: float) -> None:
-    """Picks family/style/size per word and line metrics (baseline, hscale, pen positions)."""
+def assign(paragraphs: list[Paragraph], samples: dict[int, Sample], catalog: FontCatalog, dpi: float) -> list[str]:
+    """Picks family/style/size per word and line metrics (baseline, hscale, pen positions).
+
+    Returns the page's families, best first."""
     par_samples = [[samples[id(w)] for ln in p.lines for w in ln.words if id(w) in samples] for p in paragraphs]
     ranking = rank_families(par_samples, catalog)
     for par, ps in zip(paragraphs, par_samples):
@@ -245,7 +274,8 @@ def assign(paragraphs: list[Paragraph], samples: dict[int, Sample], catalog: Fon
     for par in paragraphs:
         for ln in par.lines:
             if ln.size_px > 0:
-                _place_line(ln, samples)
+                place_line(ln)
+    return ranking
 
 
 def _line_size(fits: list[tuple[Sample, tuple]]) -> float | None:
@@ -292,19 +322,29 @@ def _paragraph_family(ps: list[Sample], catalog: FontCatalog, ranking: list[str]
     return min(ranking, key=lambda fam: family_score(good, catalog, fam) + 0.004 * ranking.index(fam))
 
 
-def _place_line(ln: Line, samples: dict[int, Sample]) -> None:
+def _centres(w: Word) -> list[tuple[float, float]]:
+    """(x in the scan, distance from the pen origin at CANON px) of the measured letters' ink centroids."""
+    pen, at = 0.0, []
+    for ch in w.text:
+        cov, x0, _, adv = _glyph(w.face, ch)
+        at.append(None if cov is None else pen + x0 + float((cov.sum(axis=0) @ np.arange(cov.shape[1])) / cov.sum()))
+        pen += adv
+    return [(x, at[i]) for i, x in w.anchors if at[i] is not None] or [(w.ink[0], 0.0)]
+
+
+def place_line(ln: Line) -> None:
+    """Baseline, horizontal scale and pen positions that put the faces' glyphs on the scanned ink."""
     baselines, ratios, placed = [], [], []
     k = ln.size_px / CANON
     for w in ln.words:
-        s = samples.get(id(w))
-        g = canon(w.face, w.text) if s else None
+        g = canon(w.face, w.text) if w.ink else None
         if g is None:
             w.origin_x = float(w.box[0])
             continue
         placed.append((w, g))
-        baselines.append(w.ink[1] + g.top * s.h / g.cov.shape[0])
+        baselines.append(w.ink[1] + g.top * (w.ink[3] - w.ink[1]) / g.cov.shape[0])
         if sum(c.isalnum() for c in w.text) >= 3:
-            ratios.append(s.w / (g.cov.shape[1] * k))
+            ratios.append((w.ink[2] - w.ink[0]) / (g.cov.shape[1] * k))
     if baselines:
         ln.baseline = statistics.median(baselines)
         ln.slope = 0.0
@@ -312,3 +352,6 @@ def _place_line(ln: Line, samples: dict[int, Sample]) -> None:
     ln.hscale = 1.0 if abs(hs - 1) < 0.03 else min(1.25, max(0.8, hs))
     for w, g in placed:
         w.origin_x = w.ink[0] - g.left * k * ln.hscale
+        if w.face.recreated and w.anchors:
+            # its hairlines may be fainter in the scan than the ink threshold: trust the letters' centres
+            w.origin_x = statistics.median(x - c * k * ln.hscale for x, c in _centres(w))

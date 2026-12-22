@@ -190,15 +190,13 @@ class Score:
 def evaluate(out_pdf: str, truth: Truth, orig_pdf: bytes) -> Score:
     import difflib
 
-    from pdfedit.fonts import metrics
-
     cat = FontCatalog.system()
     by_ps = {}
     for fam in cat.families:
         for b in (False, True):
             for i in (False, True):
                 if cat.has_style(fam, b, i):
-                    by_ps[metrics(cat.face(fam, b, i)).ps_name] = (fam, b, i)
+                    by_ps.setdefault(cat.face(fam, b, i).postscript_name, (fam, b, i))
     doc = pymupdf.open(out_pdf)
     got = []
     for blk in doc[0].get_text("dict")["blocks"]:
