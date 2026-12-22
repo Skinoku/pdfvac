@@ -14,6 +14,8 @@ from .document import EditableDocument
 from .i18n import tr
 from .view import S, PageView
 
+ICON = Path(__file__).resolve().parents[2] / "pdfvac-logo" / "svg" / "pdfvac-icon.svg"
+
 
 class _ClearScanJob(QObject):
     progress = Signal(int, int)
@@ -366,6 +368,8 @@ def main(argv: list[str] | None = None) -> int:
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("pdfedit")
     app.setOrganizationName("pdfvac")
+    app.setDesktopFileName("pdfedit")
+    app.setWindowIcon(QIcon(str(ICON)))
     win = MainWindow()
     win.show()
     if argv:

@@ -7,9 +7,10 @@ os.environ.setdefault("PDFEDIT_LANG", "en")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 
 from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
-from PySide6.QtGui import QKeyEvent, QTextCursor  # noqa: E402
+from PySide6.QtGui import QIcon, QKeyEvent, QTextCursor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
+from pdfedit.editor import app as editor_app  # noqa: E402
 from pdfedit.editor.app import MainWindow  # noqa: E402
 from pdfedit.editor.document import EditableDocument  # noqa: E402
 from pdfedit.editor.typeset import BREAK  # noqa: E402
@@ -157,3 +158,10 @@ def test_clearscan_button_offers_handwriting_choice(win):
     assert button.menu() is win.handwriting_menu
     assert button.popupMode() == QToolButton.ToolButtonPopupMode.MenuButtonPopup
     assert sum(a.isChecked() for a in win.handwriting_actions.values()) == 1
+
+
+def test_main_sets_the_application_icon(app, monkeypatch):
+    monkeypatch.setattr(QtWidgets.QApplication, "exec", lambda *a: 0)
+    app.setWindowIcon(QIcon())
+    assert editor_app.main([]) == 0
+    assert not app.windowIcon().pixmap(64, 64).isNull()

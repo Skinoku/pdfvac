@@ -67,7 +67,12 @@ stay in the image and get invisible text on top, as Acrobat does with its
 ```
 ./pdfedit.sh [file.pdf]                 # editor
 ./pdfedit.sh clearscan file.pdf [...]   # ClearScan from the command line
+./pdfedit.sh install                    # add to the application menu
 ```
+
+`install` writes a desktop entry and the icons under `~/.local/share` for the
+current user; the entry points at this checkout, so run it again after moving
+the folder.
 
 The launcher installs missing Python packages (`requirements-pdfedit.txt`)
 into `ocrmypdf/` if that venv exists, otherwise into `.venv/`

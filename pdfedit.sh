@@ -2,6 +2,7 @@
 # Launches pdfedit, installing missing Python dependencies first.
 #   ./pdfedit.sh [file.pdf]             open the editor
 #   ./pdfedit.sh clearscan file.pdf ... run ClearScan from the command line
+#   ./pdfedit.sh install                add pdfedit and its icons to the application menu
 # PDFEDIT_VENV selects the virtualenv (default: ./ocrmypdf if present, else ./.venv).
 set -euo pipefail
 
@@ -48,7 +49,36 @@ if ! command -v fc-list >/dev/null; then
     echo "warning: fc-list not found, only a few fonts will be available. Install fontconfig." >&2
 fi
 
+install_desktop() {
+    local data="${XDG_DATA_HOME:-$HOME/.local/share}" exec_path icon size
+    # Desktop entries need quoted-argument escaping, then string escaping of the backslashes.
+    exec_path="$(printf '%s' "$root/pdfedit.sh" | sed -e 's/[\\"`$]/\\&/g' -e 's/\\/\\\\/g' -e 's/%/%%/g')"
+    for icon in "$root"/pdfvac-logo/hicolor/*/apps/pdfvac.*; do
+        size="$(basename "$(dirname "$(dirname "$icon")")")"
+        install -Dm644 "$icon" "$data/icons/hicolor/$size/apps/${icon##*/}"
+    done
+    mkdir -p "$data/applications"
+    cat > "$data/applications/pdfedit.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=pdfedit
+GenericName=PDF Editor
+GenericName[it]=Editor PDF
+Exec="$exec_path" %f
+Icon=pdfvac
+Terminal=false
+Categories=Office;
+MimeType=application/pdf;
+StartupWMClass=pdfedit
+EOF
+    if command -v update-desktop-database >/dev/null; then
+        update-desktop-database "$data/applications" || true
+    fi
+    echo "Installed $data/applications/pdfedit.desktop"
+}
+
 case "${1:-}" in
+    install) install_desktop; exit ;;
     clearscan|edit|-h|--help) ;;
     *) set -- edit "$@" ;;
 esac
