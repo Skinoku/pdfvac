@@ -30,3 +30,9 @@ def test_rules_found_but_not_photo_edges():
     r = rules[0]
     assert r.y0 == r.y1 and abs(r.y0 - 100.5) < 1.5 and 2 <= r.width <= 4
     assert mask[100, 400] and not mask[400, 400]
+
+
+def test_paper_color_on_pure_white_page():
+    gray = _text_lines()
+    rgb = cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB)
+    assert imaging.paper_color(rgb, gray) == (255, 255, 255)

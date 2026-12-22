@@ -29,7 +29,7 @@ def normalize(gray: np.ndarray, bg: np.ndarray) -> np.ndarray:
 
 def paper_color(rgb: np.ndarray, gray: np.ndarray) -> RGB:
     rgb, gray = rgb[::4, ::4], gray[::4, ::4]
-    bright = gray > np.percentile(gray, 60)
+    bright = gray >= np.percentile(gray, 60)
     return tuple(int(v) for v in np.median(rgb[bright], axis=0))
 
 
