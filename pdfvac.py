@@ -371,6 +371,9 @@ def main() -> None:
         if not shutil.which("gs"):
             sys.exit("Manca Ghostscript: sudo pacman -S ghostscript")
     else:
+        if args.pdfa and args.gs:
+            print("[warning] --gs can strip PDF/A conformance: the output may no longer be PDF/A. "
+                  "Drop --gs if you need PDF/A.", file=sys.stderr)
         if ocrmypdf is None:
             sys.exit("Manca ocrmypdf: pip install ocrmypdf (nel venv)")
         check_tools(args.clean, args.max_compress)
