@@ -104,6 +104,12 @@ A PySide6 editor for born-digital PDFs and ClearScan output. Images
   whether handwriting is kept as image or converted to text. Words kept as
   image are not part of the editable text, so editing the text around them
   leaves them in place.
+- **Classic OCR** and **Optimize PDF** (Tools menu) run `pdfvac.py` with the
+  options chosen in a dialog, on the open document (unsaved edits included), a
+  file or a folder. Options that exclude each other are radio buttons. PDF/A
+  and the extra Ghostscript pass are exclusive because the pass strips PDF/A
+  conformance. Options the installed tools cannot perform are greyed out.
+  Nothing is written to the destination if the run is cancelled.
 
 The UI follows the system language (English or Italian). `PDFEDIT_LANG=en`
 overrides it. Strings live in `pdfedit/editor/locale.yml`.

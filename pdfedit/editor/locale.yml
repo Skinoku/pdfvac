@@ -127,3 +127,165 @@ saved:
 image_only_hint:
   en: "This page has no editable text: use Tools ▸ Make Scan Editable."
   it: "Questa pagina non ha testo modificabile: usa Strumenti ▸ Rendi modificabile la scansione."
+classic_ocr:
+  en: "Classic &OCR (Searchable Text)…"
+  it: "&OCR classico (testo ricercabile)…"
+optimize:
+  en: "O&ptimize PDF…"
+  it: "Otti&mizza PDF…"
+group_source:
+  en: "Input"
+  it: "Origine"
+source_document:
+  en: "Open document"
+  it: "Documento aperto"
+source_document_named:
+  en: "Open document ({name})"
+  it: "Documento aperto ({name})"
+source_file:
+  en: "PDF file"
+  it: "File PDF"
+source_folder:
+  en: "All PDFs in a folder"
+  it: "Tutti i PDF di una cartella"
+group_output:
+  en: "Output"
+  it: "Destinazione"
+output_beside:
+  en: "Next to the original"
+  it: "Accanto all'originale"
+output_file:
+  en: "File"
+  it: "File"
+output_folder:
+  en: "Folder"
+  it: "Cartella"
+browse:
+  en: "Browse…"
+  it: "Sfoglia…"
+open_result:
+  en: "Open the result in the editor"
+  it: "Apri il risultato nell'editor"
+start:
+  en: "Start"
+  it: "Avvia"
+cancel:
+  en: "Cancel"
+  it: "Annulla"
+close:
+  en: "Close"
+  it: "Chiudi"
+group_existing_text:
+  en: "Pages that already contain text"
+  it: "Pagine che contengono già testo"
+existing_skip:
+  en: "Leave them as they are"
+  it: "Lasciale come sono"
+existing_redo:
+  en: "Replace only the old OCR text"
+  it: "Sostituisci solo il vecchio testo OCR"
+existing_force:
+  en: "Rasterize every page and redo the OCR"
+  it: "Rasterizza tutte le pagine e rifai l'OCR"
+group_recognition:
+  en: "Recognition"
+  it: "Riconoscimento"
+jobs:
+  en: "Parallel processes:"
+  it: "Processi paralleli:"
+jobs_auto:
+  en: "Automatic"
+  it: "Automatico"
+group_cleanup:
+  en: "Page cleanup"
+  it: "Pulizia delle pagine"
+opt_deskew:
+  en: "Straighten pages"
+  it: "Raddrizza le pagine"
+opt_rotate:
+  en: "Correct page orientation"
+  it: "Correggi l'orientamento"
+opt_clean:
+  en: "Remove noise and black borders"
+  it: "Rimuovi rumore e bordi neri"
+opt_remove_background:
+  en: "Whiten the background (colour scans)"
+  it: "Sbianca lo sfondo (scansioni a colori)"
+needs_unpaper:
+  en: "requires unpaper"
+  it: "richiede unpaper"
+needs_other_ocrmypdf:
+  en: "not supported by the installed ocrmypdf"
+  it: "non supportato dall'ocrmypdf installato"
+group_compression:
+  en: "Compression and format"
+  it: "Compressione e formato"
+opt_max_compress:
+  en: "Compress images aggressively (loses quality)"
+  it: "Comprimi molto le immagini (perde qualità)"
+format_pdf:
+  en: "Standard PDF"
+  it: "PDF standard"
+format_gs:
+  en: "Standard PDF with an extra Ghostscript pass"
+  it: "PDF standard con passata extra di Ghostscript"
+format_pdfa:
+  en: "PDF/A (archiving)"
+  it: "PDF/A (archiviazione)"
+group_preset:
+  en: "Image quality"
+  it: "Qualità delle immagini"
+preset_screen:
+  en: "Screen (smallest file)"
+  it: "Schermo (file più piccolo)"
+preset_ebook:
+  en: "E-book (balanced)"
+  it: "E-book (bilanciata)"
+preset_printer:
+  en: "Printer (high quality)"
+  it: "Stampa (alta qualità)"
+preset_prepress:
+  en: "Prepress (highest quality)"
+  it: "Prestampa (qualità massima)"
+group_fonts:
+  en: "Embedded fonts"
+  it: "Font incorporati"
+fonts_keep:
+  en: "No extra processing"
+  it: "Nessuna elaborazione aggiuntiva"
+fonts_dedup:
+  en: "Merge identical fonts"
+  it: "Unisci i font identici"
+fonts_shrink:
+  en: "Merge and shrink fonts (text is no longer editable)"
+  it: "Unisci e riduci i font (il testo non sarà più modificabile)"
+source_file_missing:
+  en: "Choose an existing PDF file."
+  it: "Scegli un file PDF esistente."
+source_folder_missing:
+  en: "Choose an existing folder."
+  it: "Scegli una cartella esistente."
+output_missing:
+  en: "Choose where to save the result."
+  it: "Scegli dove salvare il risultato."
+lang_missing:
+  en: "Enter at least one OCR language."
+  it: "Indica almeno una lingua per l'OCR."
+overwrite:
+  en: "These files already exist. Overwrite them?\n\n{names}"
+  it: "Questi file esistono già. Sovrascriverli?\n\n{names}"
+tool_running:
+  en: "Processing…"
+  it: "Elaborazione in corso…"
+tool_done:
+  en: "Done:\n{names}"
+  it: "Completato:\n{names}"
+tool_partial:
+  en: "Some files failed, {count} were created. See the log below."
+  it: "Alcuni file non sono riusciti, {count} creati. Vedi il registro qui sotto."
+tool_failed:
+  en: "The operation failed. See the log below."
+  it: "Operazione non riuscita. Vedi il registro qui sotto."
+tool_no_gain:
+  en: "No file was created: the result would not be smaller."
+  it: "Nessun file creato: il risultato non sarebbe più piccolo."

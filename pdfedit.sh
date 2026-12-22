@@ -26,7 +26,7 @@ if [[ ! -x "$py" ]]; then
     "$base" -m venv "$venv"
 fi
 
-if ! "$py" -c 'import pymupdf, PySide6.QtWidgets, numpy, cv2, fontTools, uharfbuzz, yaml, PIL' 2>/dev/null; then
+if ! "$py" -c 'import pymupdf, PySide6.QtWidgets, numpy, cv2, fontTools, uharfbuzz, yaml, PIL, ocrmypdf, pikepdf' 2>/dev/null; then
     echo "Installing Python dependencies into $venv"
     "$py" -m pip install --upgrade pip >/dev/null
     "$py" -m pip install -r "$root/requirements-pdfedit.txt"

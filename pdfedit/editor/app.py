@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QColorDialog, QDoubleSpinBox, QFile
 
 from .document import EditableDocument
 from .i18n import tr
+from .pdfvac_tools import OcrDialog, OptimizeDialog, RunDialog, ToolDialog
 from .view import S, PageView
 
 ICON = Path(__file__).resolve().parents[2] / "pdfvac-logo" / "svg" / "pdfvac-icon.svg"
@@ -82,6 +83,8 @@ class MainWindow(QMainWindow):
                                        "zoom-out")
         self.a_fit = self._action("fit_width", self.view.fit_width, "Ctrl+0", "zoom-fit-width")
         self.a_clearscan = self._action("clearscan", self.clearscan, "Ctrl+Shift+R", "scanner")
+        self.a_ocr = self._action("classic_ocr", lambda: self.run_tool(OcrDialog))
+        self.a_optimize = self._action("optimize", lambda: self.run_tool(OptimizeDialog))
         self.handwriting_menu = QMenu(tr("handwriting"), self)
         group = QActionGroup(self)
         self.handwriting_actions = {}
@@ -116,6 +119,8 @@ class MainWindow(QMainWindow):
         m = self.menuBar().addMenu(tr("menu_tools"))
         m.addAction(self.a_clearscan)
         m.addMenu(self.handwriting_menu)
+        m.addSeparator()
+        m.addActions([self.a_ocr, self.a_optimize])
 
     def _wrap_tool(self, original):
         def set_tool(tool: str) -> None:
@@ -322,6 +327,21 @@ class MainWindow(QMainWindow):
             event.accept()
         else:
             event.ignore()
+
+    # --- pdfvac --------------------------------------------------------------------------
+
+    def run_tool(self, dialog_class: type[ToolDialog]) -> None:
+        if self._job:
+            return
+        self.view.commit_edit()
+        dialog = dialog_class(self.doc, self)
+        if not dialog.exec():
+            return
+        job = dialog.job()
+        run = RunDialog(job, self.doc, dialog.windowTitle(), self)
+        run.exec()
+        if run.succeeded and run.results and job.open_result:
+            self.open(run.results[0])
 
     # --- ClearScan -----------------------------------------------------------------------
 
