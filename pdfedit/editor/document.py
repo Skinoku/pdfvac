@@ -6,13 +6,14 @@ import os
 import re
 import statistics
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pymupdf
 
 from ..fonts import FontCatalog, FontFace, metrics
-from .typeset import Frame, Para, Span, typeset
+from ..writer import FontSet
+from .typeset import BREAK, Frame, Para, Span, flatten, typeset
 
 _SUBSET = re.compile(r"^[A-Z]{6}\+")
 _STYLE_WORDS = re.compile(r"(bold|italic|oblique|regular|roman|book|medium|semibold|black|light|mt|ps|std|pro)", re.I)
@@ -23,7 +24,8 @@ class TextLine:
     rect: pymupdf.Rect
     baseline: float
     spans: list[Span]
-    invisible: list[pymupdf.Rect] = field(default_factory=list)
+    stretch: float = 1.0
+    starts: list[float] = field(default_factory=list)  # x of every word but the first
 
 
 @dataclass
@@ -36,7 +38,7 @@ class TextBlock:
 
     @property
     def text(self) -> str:
-        return "\n".join(p.text for p in self.paras)
+        return "\n".join(flatten(p.text) for p in self.paras)
 
 
 @dataclass
@@ -107,6 +109,85 @@ def _word_width(word: str, face: FontFace, size: float) -> float:
     return sum(m.advances[m.gid(ch)] for ch in word) / m.upem * size
 
 
+_PARA_TAGS = {"P", "H", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "Lbl", "LBody", "TD", "TH",
+              "Caption", "Title", "BlockQuote", "Note"}
+
+
+def _editable(ln: dict) -> bool:
+    return any(c["c"].strip() for s in ln["spans"] for c in s["chars"]) \
+        and abs(ln["dir"][1]) < 1e-3 and ln["dir"][0] > 0
+
+
+def _text_groups(blocks: list[dict]):
+    """Yields (text blocks, whether they form one tagged paragraph)."""
+    for b in blocks:
+        if b["type"] == 0:
+            yield [b], False
+        elif b["type"] == 2:
+            if b.get("std") in _PARA_TAGS:
+                inner = list(_text_blocks(b["blocks"]))
+                if inner:
+                    yield inner, True
+            else:
+                yield from _text_groups(b["blocks"])
+
+
+def _text_blocks(blocks: list[dict]):
+    for b in blocks:
+        if b["type"] == 0:
+            yield b
+        elif b["type"] == 2:
+            yield from _text_blocks(b["blocks"])
+
+
+def _rows(lines: list[dict]) -> list[dict] | None:
+    """A tagged paragraph's lines, with the pieces MuPDF split at wide (justified) gaps joined again.
+
+    None when a row has a gap no paragraph has (form fields, table cells): those stay apart."""
+    rows: list[list[dict]] = []
+    for ln in sorted(lines, key=lambda ln: (ln["spans"][0]["origin"][1], ln["bbox"][0])):
+        size = ln["spans"][0]["size"]
+        if rows and abs(ln["spans"][0]["origin"][1] - rows[-1][0]["spans"][0]["origin"][1]) < 0.25 * size:
+            rows[-1].append(ln)
+        else:
+            rows.append([ln])
+    out = []
+    for row in rows:
+        row.sort(key=lambda ln: ln["bbox"][0])
+        for a, b in zip(row, row[1:]):
+            gap = b["bbox"][0] - a["bbox"][2]
+            if gap < -1 or gap > 2.5 * b["spans"][0]["size"]:
+                return None
+        bbox = pymupdf.Rect(row[0]["bbox"])
+        for ln in row[1:]:
+            bbox |= ln["bbox"]
+        out.append({"bbox": tuple(bbox), "dir": row[0]["dir"], "spans": [s for ln in row for s in ln["spans"]]})
+    return out
+
+
+def _size(span: dict) -> float:
+    """The font size: MuPDF reports sqrt(|det|) of the text matrix, which Tz shrinks or grows."""
+    em = span["ascender"] - span["descender"]
+    return (span["bbox"][3] - span["bbox"][1]) / em if em > 0 else span["size"]
+
+
+def _stretch(spans: list[dict], styled: list[Span]) -> float:
+    """How much wider the line is set than its font's advances (Tz, or a narrower stand-in font)."""
+    measured = natural = 0.0
+    for s, sp in zip(spans, styled):
+        m = metrics(sp.face)
+        for a, b in zip(s["chars"], s["chars"][1:]):
+            gid = m.gid(a["c"])
+            if a["c"].isspace() or b["c"].isspace() or not gid or not m.advances[gid]:
+                continue
+            measured += b["origin"][0] - a["origin"][0]
+            natural += m.advances[gid] / m.upem * sp.size
+    if natural < 2 * styled[0].size:
+        return 1.0
+    r = measured / natural
+    return r if 0.75 <= r <= 1.3 and abs(r - 1) >= 0.01 else 1.0
+
+
 def _columns(lines: list[dict]) -> list[list[dict]]:
     """Splits a MuPDF block whose lines sit side by side (table cells) into vertical stacks."""
     groups: list[list[dict]] = []
@@ -132,11 +213,10 @@ def _merge_spans(spans: list[Span]) -> list[Span]:
     for s in spans:
         if out and s.text.startswith(" ") and not out[-1].text.endswith(" "):
             # a space belongs to the word before it, as in word processors
-            p = out[-1]
-            out[-1] = Span(p.text + " ", p.face, p.size, p.color)
-            s = Span(s.text[1:], s.face, s.size, s.color)
+            out[-1] = replace(out[-1], text=out[-1].text + " ")
+            s = replace(s, text=s.text[1:])
         if out and out[-1].same_style(s):
-            out[-1] = Span(out[-1].text + s.text, s.face, s.size, s.color)
+            out[-1] = replace(out[-1], text=out[-1].text + s.text)
         elif s.text:
             out.append(s)
     return out
@@ -147,7 +227,7 @@ def _alignment(lines: list[TextLine], tol: float) -> str:
         return "left"
     lefts = [ln.rect.x0 for ln in lines]
     rights = [ln.rect.x1 for ln in lines]
-    left = max(lefts[1:]) - min(lefts[1:]) < tol if len(lines) > 2 else abs(lefts[0] - lefts[1]) < tol
+    left = _aligned(lefts[1:], tol) if len(lines) > 2 else abs(lefts[0] - lefts[1]) < tol
     full = max(rights[:-1]) - min(rights[:-1]) < tol and max(rights) - rights[-1] > -tol
     centers = [(a + b) / 2 for a, b in zip(lefts, rights)]
     if left and full and len(lines) > 2:
@@ -161,10 +241,44 @@ def _alignment(lines: list[TextLine], tol: float) -> str:
     return "left"
 
 
-def _build_block(pno: int, lines: list[TextLine]) -> TextBlock:
+def _aligned(edges: list[float], tol: float) -> bool:
+    """Left edges line up, but one stray line in four (a speck OCR read as a dot) is forgiven."""
+    med = statistics.median(edges)
+    return sum(abs(e - med) >= tol for e in edges) <= len(edges) // 4
+
+
+def _fit_gaps(spans: list[Span], starts: list[float], left: float, fonts: FontSet) -> tuple[list[Span], float]:
+    """Gives every gap the word spacing that puts the next word where the PDF had it.
+
+    Returns the spans and where the line ends."""
+    pieces = [(s, tok) for s in spans for tok in re.findall(r"\s+|\S+", s.text)]
+    if sum(tok.isspace() for _, tok in pieces) != len(starts):
+        return spans, left
+    out: list[Span] = []
+    word: list[tuple[Span, str]] = []
+    x, gap, ws = left, 0, 0.0
+    for s, tok in pieces:
+        sh = fonts.shape(s.face, " " if tok.isspace() else tok)
+        w = sum(sh.advances) / metrics(s.face).upem * s.size * s.stretch
+        if not tok.isspace():
+            word.append((s, tok))
+            x += w
+            continue
+        ws = max(starts[gap] - x - w, -0.9 * w)  # never let words overlap
+        ws = round(ws, 3) if abs(ws) >= 0.05 else 0.0
+        out += [replace(ws_s, text=t, word_spacing=ws) for ws_s, t in word] + [replace(s, text=" ", word_spacing=ws)]
+        word, x, gap = [], x + w + ws, gap + 1
+    out += [replace(s, text=t, word_spacing=ws) for s, t in word]  # no space: same as the gap before, so runs merge
+    return _merge_spans(out), x
+
+
+def _build_block(pno: int, lines: list[TextLine], fonts: FontSet) -> TextBlock:
     sizes = [s.size for ln in lines for s in ln.spans]
     size = statistics.median(sizes) if sizes else 11.0
-    x0 = min(ln.rect.x0 for ln in lines)
+    lefts = sorted(ln.rect.x0 for ln in lines)
+    x0 = lefts[0]
+    if len(lines) >= 4 and lefts[len(lefts) // 4] - x0 >= 0.5 * size:
+        x0 = lefts[len(lefts) // 4]  # a stray mark OCR put in the margin
     x1 = max(ln.rect.x1 for ln in lines)
     pitches = [b.baseline - a.baseline for a, b in zip(lines, lines[1:])]
     pitch = statistics.median(pitches) if pitches else size * 1.2
@@ -174,7 +288,7 @@ def _build_block(pno: int, lines: list[TextLine]) -> TextBlock:
         first = b.spans[0]
         word = first.text.split()[0] if first.text.split() else ""
         room = x1 - a.rect.x1
-        fits = word and _word_width(" " + word, first.face, first.size) < room - 0.5
+        fits = word and _word_width(" " + word, first.face, first.size) * b.stretch < room - 0.5
         gap = b.baseline - a.baseline > 1.4 * pitch
         indent = b.rect.x0 - x0 > 1.0 * size and a.rect.x0 - x0 < 0.5 * size
         breaks.append(bool(fits or gap or indent))
@@ -188,22 +302,24 @@ def _build_block(pno: int, lines: list[TextLine]) -> TextBlock:
     para_gaps = [groups[i + 1][0].baseline - groups[i][-1].baseline - line_pitch for i in range(len(groups) - 1)]
     align = _alignment(lines, max(1.0, 0.5 * size))
     paras = []
+    right = x1
     for g in groups:
+        indent = g[0].rect.x0 - x0 if g[0].rect.x0 - x0 > 0.5 else 0.0
         spans: list[Span] = []
         for i, ln in enumerate(g):
-            line_spans = [Span(s.text, s.face, s.size, s.color) for s in ln.spans]
-            if i and spans:
-                if spans[-1].text.endswith("-") and line_spans[0].text[:1].islower():
-                    pass  # hyphenated word continues
-                elif not spans[-1].text.endswith(" "):
-                    spans[-1] = Span(spans[-1].text + " ", spans[-1].face, spans[-1].size, spans[-1].color)
+            line_spans = [replace(s, stretch=round(ln.stretch, 2)) for s in ln.spans]
+            line_spans[-1] = replace(line_spans[-1], text=line_spans[-1].text.rstrip())
+            if line_spans[0].text.startswith(" "):
+                line_spans[0] = replace(line_spans[0], text=line_spans[0].text.lstrip())
+            # until edited, each line keeps its break and every word its place (a scan's gaps are uneven)
+            line_spans, end = _fit_gaps(line_spans, ln.starts, x0 + (indent if i == 0 else 0.0), fonts)
+            right = max(right, end)
+            if i:
+                spans[-1] = replace(spans[-1], text=spans[-1].text + BREAK)
             spans += line_spans
-        if spans:
-            last = spans[-1]
-            spans[-1] = Span(last.text.rstrip(), last.face, last.size, last.color)
-        indent = g[0].rect.x0 - x0 if g[0].rect.x0 - x0 > 0.5 else 0.0
-        paras.append(Para(_merge_spans(spans), align if len(g) > 1 or align != "justify" else "left", indent))
-    frame = Frame(x0=x0, width=x1 - x0 + 0.5, first_baseline=lines[0].baseline,
+        g_align = _alignment(g, max(1.0, 0.5 * size)) if len(g) > 2 else align
+        paras.append(Para(_merge_spans(spans), g_align if len(g) > 1 or g_align != "justify" else "left", indent))
+    frame = Frame(x0=x0, width=right - x0 + 0.5, first_baseline=lines[0].baseline,
                   leading=line_pitch / size if len(normal) else 1.2,
                   para_gap=max(0.0, statistics.median(para_gaps)) if para_gaps else 0.0)
     rect = pymupdf.Rect(lines[0].rect)
@@ -225,6 +341,7 @@ class EditableDocument:
         self.name = name or (self.path.name if self.path else "untitled.pdf")
         self.catalog = FontCatalog.installed()
         self.fonts = FontResolver(self.catalog)
+        self._measure = FontSet(self.catalog)
         self._undo: list[_Step] = []
         self._redo: list[_Step] = []
         self._blocks: dict[int, list[TextBlock]] = {}
@@ -262,36 +379,48 @@ class EditableDocument:
         return self._images[pno]
 
     def _extract(self, pno: int) -> list[TextBlock]:
-        page = self.doc[pno]
+        flags = pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_MEDIABOX_CLIP | pymupdf.TEXT_COLLECT_STRUCTURE
         out = []
-        for b in page.get_text("dict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_MEDIABOX_CLIP)["blocks"]:
-            if b["type"] != 0:
-                continue
-            raw = [ln for ln in b["lines"] if "".join(s["text"] for s in ln["spans"]).strip()
-                   and abs(ln["dir"][1]) < 1e-3 and ln["dir"][0] > 0]
-            for col in _columns(raw):
-                lines = []
-                for ln in col:
-                    spans, hidden = [], []
-                    prev_x1 = None
-                    for s in ln["spans"]:
-                        # words placed one by one often carry no space character: the gap is the space
-                        if prev_x1 is not None and spans and s["bbox"][0] - prev_x1 > 0.15 * s["size"] \
-                                and not spans[-1].text.endswith(" ") and not s["text"].startswith((" ", "\xa0")):
-                            p = spans[-1]
-                            spans[-1] = Span(p.text + " ", p.face, p.size, p.color)
-                        prev_x1 = s["bbox"][2]
-                        if s.get("alpha", 255) == 0 or not s.get("char_flags", 16) & 48:  # neither filled nor stroked
-                            hidden.append(pymupdf.Rect(s["bbox"]))
-                        spans.append(Span(s["text"].replace("\xa0", " "), self.fonts.resolve(s["font"], s["flags"]),
-                                          round(s["size"], 2), _rgb(s["color"])))
-                    spans = _merge_spans(spans)
-                    if len(hidden) == len(ln["spans"]):
-                        continue  # OCR layer: nothing visible to edit
-                    lines.append(TextLine(pymupdf.Rect(ln["bbox"]), ln["spans"][0]["origin"][1], spans, hidden))
+        for group, tagged in _text_groups(self.doc[pno].get_text("rawdict", flags=flags)["blocks"]):
+            raw = [[ln for ln in b["lines"] if _editable(ln)] for b in group]
+            rows = _rows([ln for r in raw for ln in r]) if tagged else None
+            for col in [rows] if rows else [c for r in raw for c in _columns(r)]:
+                lines = [ln for ln in map(self._line, col) if ln]
                 if lines:
-                    out.append(_build_block(pno, lines))
+                    out.append(_build_block(pno, lines, self._measure))
         return out
+
+    def _line(self, ln: dict) -> TextLine | None:
+        # invisible text sits on words kept as scanned images (ClearScan's handwriting, an OCR layer):
+        # it is not editable, so the image stays when the text around it changes
+        visible = [s for s in ln["spans"] if s.get("alpha", 255) and s.get("char_flags", 16) & 48]
+        if not visible:
+            return None
+        spans, starts = [], []
+        prev_x1 = None
+        seen_word = gap = False
+        for s in visible:
+            text = "".join(c["c"] for c in s["chars"]).replace("\xa0", " ")
+            # words placed one by one often carry no space character: the gap is the space
+            if prev_x1 is not None and spans and s["bbox"][0] - prev_x1 > 0.15 * s["size"] \
+                    and not spans[-1].text.endswith(" ") and not text.startswith(" "):
+                spans[-1] = replace(spans[-1], text=spans[-1].text + " ")
+                gap = True
+            prev_x1 = s["bbox"][2]
+            for c in s["chars"]:
+                if c["c"].isspace():
+                    gap = True
+                    continue
+                if gap and seen_word:
+                    starts.append(c["origin"][0])
+                gap, seen_word = False, True
+            spans.append(Span(text, self.fonts.resolve(s["font"], s["flags"]), round(_size(s), 2), _rgb(s["color"])))
+        if not "".join(sp.text for sp in spans).strip():
+            return None
+        rect = pymupdf.Rect(visible[0]["bbox"])
+        for s in visible[1:]:
+            rect |= s["bbox"]
+        return TextLine(rect, visible[0]["origin"][1], _merge_spans(spans), _stretch(visible, spans), starts)
 
     # --- rendering -----------------------------------------------------------------------
 
@@ -310,10 +439,6 @@ class EditableDocument:
         frame = frame or block.frame
         with self._op("edit text", block.page):
             page = self.doc[block.page]
-            for img in self.images(block.page):
-                if any(_covers(r, img.rect) for ln in block.lines for r in ln.invisible):
-                    self._patch_do(img, None)  # the bitmap of an OCR "suspect" word
-            page = self.doc[block.page]
             _erase_lines(page, block.lines)
             if any(p.text.strip() for p in paras):
                 typeset(self.doc, page, paras, frame, self.catalog)
@@ -326,34 +451,11 @@ class EditableDocument:
 
     def move_image(self, img: ImageRef, rect: pymupdf.Rect) -> None:
         with self._op("move image", img.page):
-            self._patch_do(img, rect)
+            _patch_do(self.doc, img, rect)
 
     def delete_image(self, img: ImageRef) -> None:
         with self._op("delete image", img.page):
-            self._patch_do(img, None)
-
-    def _patch_do(self, img: ImageRef, rect: pymupdf.Rect | None) -> None:
-        """Rewrites one placement of an image on its page only (other pages may share it)."""
-        page = self.doc[img.page]
-        page.clean_contents()
-        xref = page.get_contents()[0]
-        data = self.doc.xref_stream(xref)
-        hits = list(re.finditer(rb"/" + re.escape(img.name.encode()) + rb"\s+Do\b", data))
-        if img.occurrence >= len(hits):
-            raise ValueError("image is not drawn directly by the page")
-        hit = hits[img.occurrence]
-        if rect is None:
-            new = b""
-        else:
-            info = [i for i in page.get_image_info(xrefs=True) if i.get("xref") == img.xref][img.occurrence]
-            m_img = pymupdf.Matrix(info["transform"])
-            old = img.rect
-            r = pymupdf.Matrix(rect.width / old.width, 0, 0, rect.height / old.height,
-                               rect.x0 - old.x0 * rect.width / old.width, rect.y0 - old.y0 * rect.height / old.height)
-            flip = pymupdf.Matrix(1, 0, 0, -1, 0, 1)  # MuPDF's image transform has a top-down unit square
-            m = flip * m_img * r * ~m_img * flip  # applied in the image's own space, right before the Do
-            new = (f"q {m.a:g} {m.b:g} {m.c:g} {m.d:g} {m.e:g} {m.f:g} cm ".encode() + hit.group(0) + b" Q")
-        self.doc.update_stream(xref, data[:hit.start()] + new + data[hit.end():])
+            _patch_do(self.doc, img, None)
 
     @contextlib.contextmanager
     def _op(self, name: str, pno: int):
@@ -477,10 +579,28 @@ def _restore(doc: pymupdf.Document, snap: dict[int, tuple[str, bytes | None]]) -
             doc.update_stream(xref, data, compress=True)
 
 
-def _covers(area: pymupdf.Rect, img: pymupdf.Rect) -> bool:
-    inter = pymupdf.Rect(area) + (-2, -2, 2, 2)
-    inter &= img
-    return not img.is_empty and inter.get_area() >= 0.8 * img.get_area()
+def _patch_do(doc: pymupdf.Document, img: ImageRef, rect: pymupdf.Rect | None) -> None:
+    """Rewrites one placement of an image on its page only (other pages may share it)."""
+    page = doc[img.page]
+    page.clean_contents()
+    xref = page.get_contents()[0]
+    data = doc.xref_stream(xref)
+    hits = list(re.finditer(rb"/" + re.escape(img.name.encode()) + rb"\s+Do\b", data))
+    if img.occurrence >= len(hits):
+        raise ValueError("image is not drawn directly by the page")
+    hit = hits[img.occurrence]
+    if rect is None:
+        new = b""
+    else:
+        info = [i for i in page.get_image_info(xrefs=True) if i.get("xref") == img.xref][img.occurrence]
+        m_img = pymupdf.Matrix(info["transform"])
+        old = img.rect
+        r = pymupdf.Matrix(rect.width / old.width, 0, 0, rect.height / old.height,
+                           rect.x0 - old.x0 * rect.width / old.width, rect.y0 - old.y0 * rect.height / old.height)
+        flip = pymupdf.Matrix(1, 0, 0, -1, 0, 1)  # MuPDF's image transform has a top-down unit square
+        m = flip * m_img * r * ~m_img * flip  # applied in the image's own space, right before the Do
+        new = (f"q {m.a:g} {m.b:g} {m.c:g} {m.d:g} {m.e:g} {m.f:g} cm ".encode() + hit.group(0) + b" Q")
+    doc.update_stream(xref, data[:hit.start()] + new + data[hit.end():])
 
 
 def _erase_lines(page: pymupdf.Page, lines: list[TextLine]) -> None:

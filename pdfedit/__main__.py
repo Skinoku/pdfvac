@@ -31,6 +31,8 @@ def main(argv: list[str] | None = None) -> int:
     cs.add_argument("--pages", help="e.g. 1-3,7 (default: all)")
     cs.add_argument("--background", choices=["auto", "keep", "none"], default="auto",
                     help="auto: plain paper is dropped, textured/coloured paper kept as an image")
+    cs.add_argument("--handwriting", choices=["image", "text"], default="image",
+                    help="image: words no font matches (handwriting) stay as scanned; text: OCR them too")
     cs.add_argument("--no-deskew", action="store_true")
     cs.add_argument("--no-rotate", action="store_true")
     cs.add_argument("--force", action="store_true", help="also convert pages that already contain text")
@@ -44,8 +46,8 @@ def main(argv: list[str] | None = None) -> int:
     dst = args.output or args.input.with_name(f"{args.input.stem}_editable.pdf")
     if dst.resolve() == args.input.resolve():
         p.error("output would overwrite the input")
-    opts = Options(lang=args.lang, background=args.background, deskew=not args.no_deskew,
-                   rotate=not args.no_rotate, force=args.force, jobs=args.jobs)
+    opts = Options(lang=args.lang, background=args.background, handwriting=args.handwriting,
+                   deskew=not args.no_deskew, rotate=not args.no_rotate, force=args.force, jobs=args.jobs)
     t0 = time.monotonic()
 
     def progress(done: int, total: int) -> None:

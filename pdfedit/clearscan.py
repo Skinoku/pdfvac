@@ -26,8 +26,9 @@ MIN_DPI, MAX_DPI = 300, 400
 class Options:
     lang: str = "eng"
     background: str = "auto"  # auto | keep | none
+    handwriting: str = "image"  # image: words no font matches stay as scanned | text: all become text
     suspect_conf: float = 40.0
-    suspect_distance: float = 0.75
+    suspect_distance: float = 0.7
     deskew: bool = True
     rotate: bool = True
     force: bool = False  # also convert pages that already have visible text
@@ -157,12 +158,17 @@ def _union(a, b):
 def _is_suspect(w: Word, s, size_px: float, opts: Options) -> bool:
     if s is None or w.face is None or size_px <= 0:
         return True
+    if opts.handwriting == "text":
+        return False
     if w.conf < opts.suspect_conf:
         return True
-    if sum(c.isalnum() for c in w.text) < 3:  # too little shape to judge
+    alnum = sum(c.isalnum() for c in w.text)
+    if not alnum:  # punctuation: too little shape to judge
         return False
+    # handwriting matches no font; short words score noisier, so they must miss by more
+    limit = opts.suspect_distance * (1.0 if alnum >= 3 else 1.3)
     r = match.score(s, w.face, size_px)
-    return r is None or r[0] > opts.suspect_distance
+    return r is None or r[0] > limit
 
 
 def _assign_colors(paragraphs, rgb: np.ndarray, dark: np.ndarray) -> None:

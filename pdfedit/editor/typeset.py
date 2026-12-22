@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import pymupdf
 
@@ -10,6 +10,16 @@ from ..fonts import FontCatalog, FontFace, metrics
 from ..writer import FontSet, Shaped, _color, _merge, _new_stream, _num
 
 RGB = tuple[int, int, int]
+BREAK = "\u2028"  # a line end kept from the PDF, until the paragraph is edited
+
+
+def break_text(before: str, after: str) -> str:
+    """What a released BREAK turns into: nothing inside a hyphenated word, else a space."""
+    return "" if before == "-" and after[:1].islower() else " "
+
+
+def flatten(text: str) -> str:
+    return re.sub(BREAK, lambda m: break_text(text[m.start() - 1:m.start()], text[m.end():m.end() + 1]), text)
 
 
 @dataclass
@@ -18,9 +28,14 @@ class Span:
     face: FontFace
     size: float  # pt
     color: RGB = (0, 0, 0)
+    stretch: float = 1.0  # horizontal scale (Tz); whole percents, the only ones Qt can show
+    word_spacing: float = 0.0  # pt added to each space
+
+    def _style(self) -> tuple:
+        return self.face, self.size, self.color, self.stretch, self.word_spacing
 
     def same_style(self, other: Span) -> bool:
-        return (self.face, self.size, self.color) == (other.face, other.size, other.color)
+        return self._style() == other._style()
 
 
 @dataclass
@@ -48,6 +63,7 @@ class _Piece:
     """A word (or a run of spaces) split into style segments."""
     segs: list[tuple[Span, Shaped, float]]  # span, shaped text, advance in pt
     space: bool
+    brk: bool = False
 
     @property
     def width(self) -> float:
@@ -68,12 +84,16 @@ def _advance(sh: Shaped, size: float) -> float:
 def _pieces(para: Para, fonts: FontSet) -> list[_Piece]:
     pieces: list[_Piece] = []
     for span in para.spans:
-        for tok in re.findall(r"\s+|\S+", span.text.replace("\n", " ")):
+        for tok in re.findall(BREAK + r"|[^\S" + BREAK + r"]+|\S+", span.text.replace("\n", " ")):
+            if tok == BREAK:
+                pieces.append(_Piece([], False, True))
+                continue
             space = tok.isspace()
             tok = " " if space else tok
             sh = fonts.shape(span.face, tok)
-            seg = (Span(tok, span.face, span.size, span.color), sh, _advance(sh, span.size))
-            if pieces and pieces[-1].space == space and not space:
+            adv = _advance(sh, span.size) * span.stretch + (span.word_spacing if space else 0.0)
+            seg = (replace(span, text=tok), sh, adv)
+            if pieces and pieces[-1].space == space and not space and not pieces[-1].brk:
                 pieces[-1].segs.append(seg)  # style change inside a word
             elif pieces and space and pieces[-1].space:
                 continue
@@ -90,9 +110,16 @@ def layout(paras: list[Para], frame: Frame, fonts: FontSet) -> list[PlacedLine]:
         pieces = _pieces(para, fonts)
         size = max((s.size for s in para.spans), default=11.0)
         rows: list[list[_Piece]] = [[]]
+        forced: set[int] = set()  # rows ended by a BREAK
         width = frame.width - para.indent
         used = 0.0
         for p in pieces:
+            if p.brk:
+                forced.add(len(rows) - 1)
+                rows.append([])
+                used = 0.0
+                width = frame.width
+                continue
             if p.space:
                 if rows[-1]:
                     rows[-1].append(p)
@@ -125,7 +152,7 @@ def layout(paras: list[Para], frame: Frame, fonts: FontSet) -> list[PlacedLine]:
                 x += (avail - natural) / 2
             elif para.align == "right":
                 x += avail - natural
-            elif para.align == "justify" and ri < len(rows) - 1 and gaps:
+            elif para.align == "justify" and ri < len(rows) - 1 and ri not in forced and gaps:
                 extra = (avail - natural) / gaps
             line = PlacedLine(baseline)
             for p in row:
@@ -184,7 +211,7 @@ def write_lines(doc: pymupdf.Document, page: pymupdf.Page, lines: list[PlacedLin
         for i, (x, span, sh) in enumerate(ln.segs):
             ef = fonts.fonts[sh.face]
             m = pymupdf.Matrix(1, 0, 0, -1, x, ln.baseline) * to_pdf
-            out.append(f"/{ef.name} {_num(span.size)} Tf {_color(span.color, 'rg')} "
+            out.append(f"/{ef.name} {_num(span.size)} Tf {_num(span.stretch * 100)} Tz {_color(span.color, 'rg')} "
                        + " ".join(_num(v) for v in (m.a, m.b, m.c, m.d, m.e, m.f)) + " Tm")
             upem = metrics(ef.face).upem
             items = []

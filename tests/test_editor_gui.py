@@ -12,6 +12,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 
 from pdfedit.editor.app import MainWindow  # noqa: E402
 from pdfedit.editor.document import EditableDocument  # noqa: E402
+from pdfedit.editor.typeset import BREAK  # noqa: E402
 from pdfedit.editor.view import BlockOverlay, ImageOverlay  # noqa: E402
 
 from .synth import make_born_digital, make_mixed  # noqa: E402
@@ -133,3 +134,26 @@ def test_drag_image(win, app):
     assert img.rect.x0 == pytest.approx(ov.img.rect.x0 + 100, abs=2)
     assert img.rect.y0 == pytest.approx(ov.img.rect.y0 + 50, abs=2)
     assert img.rect.width == pytest.approx(ov.img.rect.width, abs=0.5)
+
+
+def test_lines_kept_until_the_paragraph_is_edited(win, app):
+    view = _load(win, app, make_mixed()[0])
+    ov = _overlay(view, BlockOverlay, lambda o: o.block.text.startswith("Each column"))
+    _click(view, ov.rect().center())
+    doc = view.editor.text.document()
+    original = doc.toRawText()
+    assert doc.firstBlock().layout().lineCount() == len(ov.block.lines)
+    assert BREAK in original
+    _type(app, view, "x")
+    app.processEvents()
+    assert BREAK not in doc.toRawText()  # the edited paragraph reflows
+    view.undo_text()
+    assert doc.toRawText() == original
+
+
+def test_clearscan_button_offers_handwriting_choice(win):
+    from PySide6.QtWidgets import QToolButton
+    button = next(b for b in win.findChildren(QToolButton) if b.defaultAction() is win.a_clearscan)
+    assert button.menu() is win.handwriting_menu
+    assert button.popupMode() == QToolButton.ToolButtonPopupMode.MenuButtonPopup
+    assert sum(a.isChecked() for a in win.handwriting_actions.values()) == 1

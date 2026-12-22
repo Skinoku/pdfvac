@@ -1,21 +1,26 @@
 """Page view: rendered pages with editable text blocks and images on top."""
 from __future__ import annotations
 
+import contextlib
+import re
+
 import pymupdf
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap,
-                           QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTransform)
+from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QPen,
+                           QPixmap, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat,
+                           QTransform)
 from PySide6.QtWidgets import (QGraphicsItem, QGraphicsRectItem, QGraphicsScene, QGraphicsTextItem,
                                QGraphicsView, QStyle, QStyleOptionGraphicsItem)
 
 from .document import EditableDocument, ImageRef, TextBlock
-from .typeset import Frame, Para, Span
+from .typeset import BREAK, Frame, Para, Span, break_text
 
 S = 20.0  # the editor lays text out at 1/S pt, so fractional sizes and wrapping stay exact
 PAGE_GAP = 16.0
 HOVER = QColor(40, 110, 230)
 ALIGN = {"left": Qt.AlignmentFlag.AlignLeft, "center": Qt.AlignmentFlag.AlignHCenter,
          "right": Qt.AlignmentFlag.AlignRight, "justify": Qt.AlignmentFlag.AlignJustify}
+ORIGINAL_BREAK = QTextFormat.Property.UserProperty  # on BREAK characters that came from the PDF
 
 
 def _qcolor(rgb) -> QColor:
@@ -27,6 +32,10 @@ def char_format(span: Span) -> QTextCharFormat:
     f.setPixelSize(max(1, round(span.size * S)))
     f.setBold(span.face.bold)
     f.setItalic(span.face.italic)
+    if span.stretch != 1:
+        f.setStretch(round(span.stretch * 100))
+    if span.word_spacing:
+        f.setWordSpacing(span.word_spacing * S)
     f.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
     f.setKerning(True)
     fmt = QTextCharFormat()
@@ -54,13 +63,63 @@ def build_document(paras: list[Para], frame: Frame) -> QTextDocument:
             cur.setBlockFormat(bf)
         for span in para.spans:
             if span.text:
-                cur.insertText(span.text, char_format(span))
+                fmt = char_format(span)
+                brk = QTextCharFormat(fmt)
+                brk.setProperty(ORIGINAL_BREAK, True)
+                for part in re.split(f"({BREAK})", span.text):
+                    if part:
+                        cur.insertText(part, brk if part == BREAK else fmt)
             else:  # empty paragraph: the style typing will use
                 cur.setBlockCharFormat(char_format(span))
                 cur.setCharFormat(char_format(span))
     doc.setModified(False)
     doc.clearUndoRedoStacks()
     return doc
+
+
+def _marks(block) -> list[int]:
+    out = []
+    it = block.begin()
+    while not it.atEnd():
+        frag = it.fragment()
+        if frag.charFormat().hasProperty(ORIGINAL_BREAK):
+            out += [frag.position() + i for i, ch in enumerate(frag.text()) if ch == BREAK]
+        it += 1
+    return out
+
+
+def has_breaks(doc: QTextDocument, first: int, last: int) -> bool:
+    return any(_marks(doc.findBlockByNumber(n)) for n in range(first, min(last, doc.blockCount() - 1) + 1))
+
+
+def release_breaks(doc: QTextDocument, first: int, last: int) -> None:
+    """Lets paragraphs first..last reflow: their lines' PDF breaks and fitted word spacing go."""
+    cur = QTextCursor(doc)
+    started = False
+    for n in range(first, min(last, doc.blockCount() - 1) + 1):
+        block = doc.findBlockByNumber(n)
+        marks = _marks(block)
+        if not marks:
+            continue
+        if not started:
+            cur.beginEditBlock()
+            started = True
+        text, start = block.text(), block.position()
+        for pos in reversed(marks):
+            i = pos - start
+            cur.setPosition(pos)
+            cur.setPosition(pos + 1, QTextCursor.MoveMode.KeepAnchor)
+            fmt = cur.charFormat()
+            fmt.clearProperty(ORIGINAL_BREAK)
+            cur.insertText(break_text(text[i - 1:i], text[i + 1:i + 2]), fmt)
+        block = doc.findBlockByNumber(n)
+        cur.setPosition(block.position())
+        cur.setPosition(block.position() + block.length() - 1, QTextCursor.MoveMode.KeepAnchor)
+        plain = QTextCharFormat()
+        plain.setFontWordSpacing(0)
+        cur.mergeCharFormat(plain)
+    if started:
+        cur.endEditBlock()
 
 
 def first_baseline_offset(doc: QTextDocument) -> float:
@@ -91,7 +150,9 @@ def read_document(doc: QTextDocument, catalog, fallback) -> list[Para]:
                 face = catalog.face(family, f.bold(), f.italic())
                 size = round((f.pixelSize() if f.pixelSize() > 0 else f.pointSizeF() * S) / S, 2)
                 c = fmt.foreground().color()
-                spans.append(Span(frag.text().replace("\u2028", " "), face, size, (c.red(), c.green(), c.blue())))
+                stretch = f.stretch() / 100 if f.stretch() > 0 else 1.0
+                spans.append(Span(frag.text(), face, size, (c.red(), c.green(), c.blue()), stretch,
+                                  f.wordSpacing() / S))
             it += 1
         paras.append(Para(spans, align, block.blockFormat().textIndent() / S))
         block = block.next()
@@ -302,7 +363,12 @@ class TextItem(QGraphicsTextItem):
         if event.key() == Qt.Key.Key_Escape:
             self.frame.view.commit_edit()
             return
-        super().keyPressEvent(event)
+        if event.matches(QKeySequence.StandardKey.Undo) or event.matches(QKeySequence.StandardKey.Redo):
+            with self.frame.history():
+                super().keyPressEvent(event)
+        else:
+            with self.frame.one_step():
+                super().keyPressEvent(event)
         self.frame.view._emit_format()
 
     def mouseReleaseEvent(self, event):
@@ -331,8 +397,60 @@ class TextFrame(QGraphicsRectItem):
         self.setPos(self.origin)
         self.moved = False
         self._drag: tuple[str, QPointF, QPointF, float] | None = None
+        self._pending: list[tuple[int, int]] = []
+        self._quiet = False
         self.text.document().contentsChanged.connect(self._fit)
+        self.text.document().contentsChange.connect(self._changed_at)
         self._fit()
+
+    def _changed_at(self, pos: int, removed: int, added: int) -> None:
+        if self._quiet:
+            return
+        doc = self.text.document()
+        end = doc.findBlock(pos + added)
+        last = end.blockNumber() if end.isValid() else doc.blockCount() - 1
+        self._pending.append((doc.findBlock(pos).blockNumber(), last))
+        # one_step() releases right after the edit; this catches the other ways in (paste, input methods)
+        QTimer.singleShot(0, self.release_pending)
+
+    def release_pending(self, everything: bool = False) -> None:
+        doc = self.text.document()
+        ranges, self._pending = self._pending, []
+        if everything:
+            ranges = [(0, doc.blockCount() - 1)]
+        with self.history():
+            for first, last in ranges:
+                release_breaks(doc, first, min(last, doc.blockCount() - 1))
+
+    @contextlib.contextmanager
+    def one_step(self):
+        """An edit and the reflow it causes, undone together."""
+        doc = self.text.document()
+        cur = self.text.textCursor()
+        first = doc.findBlock(cur.selectionStart()).blockNumber()
+        last = doc.findBlock(cur.selectionEnd()).blockNumber()
+        if not has_breaks(doc, first, last):
+            yield  # nothing left to release: Qt merges consecutive typing into one undo step
+            return
+        steps = doc.availableUndoSteps()
+        cur.beginEditBlock()  # contentsChange waits for the end of the block, so look for changes here
+        try:
+            yield
+            if doc.availableUndoSteps() != steps:
+                now = doc.findBlock(self.text.textCursor().position()).blockNumber()
+                with self.history():
+                    release_breaks(doc, min(first, now), max(last, now))
+        finally:
+            cur.endEditBlock()
+
+    @contextlib.contextmanager
+    def history(self):
+        """Changes that must not release line breaks: undo/redo, and the release itself."""
+        quiet, self._quiet = self._quiet, True
+        try:
+            yield
+        finally:
+            self._quiet = quiet
 
     def _fit(self) -> None:
         h = max(self.text.document().size().height() / S, 4.0)
@@ -376,6 +494,7 @@ class TextFrame(QGraphicsRectItem):
                                - self.parentItem().mapFromScene(start)))
         else:
             self.width = max(10.0, width + d.x())
+            self.release_pending(everything=True)
             self.text.document().setTextWidth(self.width * S)
             self._fit()
         self.moved = True
@@ -384,6 +503,8 @@ class TextFrame(QGraphicsRectItem):
         self._drag = None
 
     def result(self) -> tuple[list[Para], Frame]:
+        if self._pending:
+            self.release_pending()
         fallback = next((s.face for p in self.paras0 for s in p.spans), None) or self.view._default_style(self.page.pno)[0]
         paras = read_document(self.text.document(), self.view.doc.catalog, fallback)
         f = self.frame
@@ -394,7 +515,7 @@ class TextFrame(QGraphicsRectItem):
 
     @property
     def changed(self) -> bool:
-        return self.moved or self.text.document().isModified()
+        return self.moved or self.text.document().isUndoAvailable()  # Qt stays "modified" after undoing it all
 
 
 class PageView(QGraphicsView):
@@ -539,11 +660,12 @@ class PageView(QGraphicsView):
             return
         item = self.editor.text
         cur = item.textCursor()
-        if not cur.hasSelection():
-            word = QTextCursor(cur)
-            word.select(QTextCursor.SelectionType.WordUnderCursor)
-            word.mergeCharFormat(fmt)
-        cur.mergeCharFormat(fmt)  # also the style of what is typed next
+        with self.editor.one_step():
+            if not cur.hasSelection():
+                word = QTextCursor(cur)
+                word.select(QTextCursor.SelectionType.WordUnderCursor)
+                word.mergeCharFormat(fmt)
+            cur.mergeCharFormat(fmt)  # also the style of what is typed next
         item.setTextCursor(cur)
         item.setFocus()
         self._emit_format()
@@ -578,13 +700,15 @@ class PageView(QGraphicsView):
 
     def undo_text(self) -> bool:
         if self.editor and self.editor.text.document().isUndoAvailable():
-            self.editor.text.document().undo()
+            with self.editor.history():
+                self.editor.text.document().undo()
             return True
         return False
 
     def redo_text(self) -> bool:
         if self.editor and self.editor.text.document().isRedoAvailable():
-            self.editor.text.document().redo()
+            with self.editor.history():
+                self.editor.text.document().redo()
             return True
         return False
 

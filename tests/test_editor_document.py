@@ -2,7 +2,7 @@ import pymupdf
 import pytest
 
 from pdfedit.editor.document import EditableDocument
-from pdfedit.editor.typeset import Frame, Para, Span
+from pdfedit.editor.typeset import BREAK, Frame, Para, Span, flatten
 
 from .synth import make_born_digital, make_mixed
 
@@ -124,3 +124,53 @@ def test_rotated_and_offset_pages(rotation, crop):
     assert nb.text == "Testo modificato"
     assert nb.lines[0].rect.x0 == pytest.approx(b.lines[0].rect.x0, abs=1)
     assert nb.lines[0].baseline == pytest.approx(b.lines[0].baseline, abs=1)
+
+
+def test_horizontal_scale_and_word_spacing_read_back(mixed):
+    s = _block(mixed, "Relazione").paras[0].spans[0]
+    text = "Testo stretto con spazi larghi"
+    mixed.add_text(0, [Para([Span(text, s.face, 12, stretch=0.9, word_spacing=3)])],
+                   Frame(x0=60, width=480, first_baseline=700))
+    span = _block(mixed, "Testo stretto").paras[0].spans[0]
+    assert span.size == pytest.approx(12, abs=0.05)  # MuPDF alone reports 12 * sqrt(0.9)
+    assert span.stretch == pytest.approx(0.9, abs=0.005)
+    assert span.word_spacing == pytest.approx(3, abs=0.1)
+
+
+def test_flatten_released_breaks():
+    assert flatten(f"contin-{BREAK}uation, 2026 -{BREAK}Roma{BREAK}fine") == "contin-uation, 2026 - Roma fine"
+
+
+def test_unchanged_block_keeps_every_word_in_place(mixed):
+    b = _block(mixed, "Each column")
+
+    def words():
+        return [w for w in mixed.doc[0].get_text("words")
+                if b.rect.contains(pymupdf.Point((w[0] + w[2]) / 2, (w[1] + w[3]) / 2))]
+
+    before = words()
+    assert BREAK in b.paras[0].text
+    mixed.replace_block(b, b.paras)
+    after = words()
+    assert [w[4] for w in after] == [w[4] for w in before]
+    for w0, w1 in zip(before, after):
+        assert w1[0] == pytest.approx(w0[0], abs=0.3) and w1[3] == pytest.approx(w0[3], abs=0.3)
+
+
+def test_words_kept_as_image_are_not_edited_away():
+    src = pymupdf.open()
+    page = src.new_page(width=400, height=300)
+    page.insert_image(pymupdf.Rect(80, 88, 125, 104), stream=pymupdf.Pixmap(pymupdf.csGRAY, (0, 0, 8, 4), 0).tobytes())
+    page.insert_font(fontname="helv")
+    line = src.get_new_xref()
+    src.update_object(line, "<< >>")
+    # one line, its middle word only invisible OCR text over the scanned image
+    src.update_stream(line, b"BT /helv 12 Tf 50 200 Td (Nome ) Tj 3 Tr (Mario ) Tj 0 Tr (Rossi) Tj ET")
+    kind, val = src.xref_get_key(page.xref, "Contents")
+    src.xref_set_key(page.xref, "Contents", f"[{val} {line} 0 R]" if kind == "xref" else val[:-1] + f" {line} 0 R]")
+    doc = EditableDocument(src.tobytes())
+    b = doc.blocks(0)[0]
+    assert b.text == "Nome Rossi"
+    doc.replace_block(b, _restyled(b, "Nome Bianchi"))
+    assert len(doc.images(0)) == 1
+    assert "Mario" not in doc.doc[0].get_text()  # erased with its line, the image keeps the word

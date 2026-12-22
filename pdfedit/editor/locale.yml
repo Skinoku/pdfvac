@@ -52,6 +52,15 @@ tool_add_text:
 clearscan:
   en: "Make Scan &Editable (ClearScan)…"
   it: "Rendi &modificabile la scansione (ClearScan)…"
+handwriting:
+  en: "&Handwriting"
+  it: "&Scrittura a mano"
+handwriting_image:
+  en: "Keep as Image"
+  it: "Mantieni come immagine"
+handwriting_text:
+  en: "Convert to Text (OCR)"
+  it: "Converti in testo (OCR)"
 clearscan_langs:
   en: "OCR languages (Tesseract codes, e.g. ita+eng):"
   it: "Lingue dell'OCR (codici Tesseract, es. ita+eng):"

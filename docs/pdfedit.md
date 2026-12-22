@@ -17,6 +17,7 @@ python -m pdfedit clearscan scan.pdf --background keep   # keep paper texture
 | `-j, --jobs` | pages processed in parallel (default: all cores) |
 | `--pages` | page selection, e.g. `1-3,7` |
 | `--background` | `auto` (default): plain paper is dropped, textured/coloured paper is kept as a low-resolution image; `keep`; `none` |
+| `--handwriting` | `image` (default): words no font matches, such as handwriting, stay as the scanned image with invisible text on top; `text`: they are OCR'd into real text too |
 | `--force` | also convert pages that already contain visible text (they are copied unchanged otherwise) |
 | `--no-deskew`, `--no-rotate` | skip deskew / orientation detection |
 
@@ -94,6 +95,10 @@ A PySide6 editor for born-digital PDFs and ClearScan output. Images
   Inside an open text block it first undoes the typing.
 - **Make Scan Editable** (`Ctrl+Shift+R`) runs ClearScan on the open
   document in the background and opens the result as an unsaved document.
+  The arrow next to the toolbar button (or Tools ▸ Handwriting) chooses
+  whether handwriting is kept as image or converted to text. Words kept as
+  image are not part of the editable text, so editing the text around them
+  leaves them in place.
 
 The UI follows the system language (English or Italian). `PDFEDIT_LANG=en`
 overrides it. Strings live in `pdfedit/editor/locale.yml`.

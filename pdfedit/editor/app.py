@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QSettings, Qt, QThread, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QKeySequence, QTextCharFormat
 from PySide6.QtWidgets import (QApplication, QColorDialog, QDoubleSpinBox, QFileDialog, QFontComboBox, QInputDialog,
-                               QLabel, QMainWindow, QMessageBox, QProgressDialog, QToolBar)
+                               QLabel, QMainWindow, QMenu, QMessageBox, QProgressDialog, QToolBar, QToolButton)
 
 from .document import EditableDocument
 from .i18n import tr
@@ -19,14 +19,15 @@ class _ClearScanJob(QObject):
     progress = Signal(int, int)
     finished = Signal(object, object)  # stats, error
 
-    def __init__(self, src: Path, dst: Path, lang: str):
+    def __init__(self, src: Path, dst: Path, lang: str, handwriting: str):
         super().__init__()
-        self.src, self.dst, self.lang = src, dst, lang
+        self.src, self.dst, self.lang, self.handwriting = src, dst, lang, handwriting
 
     def run(self) -> None:
         from ..clearscan import Options, convert
         try:
-            stats = convert(self.src, self.dst, Options(lang=self.lang), progress=self.progress.emit)
+            stats = convert(self.src, self.dst, Options(lang=self.lang, handwriting=self.handwriting),
+                            progress=self.progress.emit)
             self.finished.emit(stats, None)
         except Exception as e:  # noqa: BLE001 - reported in the UI
             self.finished.emit(None, e)
@@ -79,6 +80,17 @@ class MainWindow(QMainWindow):
                                        "zoom-out")
         self.a_fit = self._action("fit_width", self.view.fit_width, "Ctrl+0", "zoom-fit-width")
         self.a_clearscan = self._action("clearscan", self.clearscan, "Ctrl+Shift+R", "scanner")
+        self.handwriting_menu = QMenu(tr("handwriting"), self)
+        group = QActionGroup(self)
+        self.handwriting_actions = {}
+        current = self.settings.value("handwriting", "image")
+        for mode in ("image", "text"):
+            a = self.handwriting_menu.addAction(tr(f"handwriting_{mode}"))
+            a.setCheckable(True)
+            a.setChecked(mode == current)
+            a.triggered.connect(lambda _=False, m=mode: self.settings.setValue("handwriting", m))
+            group.addAction(a)
+            self.handwriting_actions[mode] = a
         self.a_tool_edit = self._action("tool_edit", lambda: self.view.tool_requested("edit"), "E",
                                         "edit-select-text", True)
         self.a_tool_text = self._action("tool_add_text", lambda: self.view.tool_requested("add_text"), "T",
@@ -101,6 +113,7 @@ class MainWindow(QMainWindow):
         m.addActions([self.a_zoom_in, self.a_zoom_out, self.a_fit])
         m = self.menuBar().addMenu(tr("menu_tools"))
         m.addAction(self.a_clearscan)
+        m.addMenu(self.handwriting_menu)
 
     def _wrap_tool(self, original):
         def set_tool(tool: str) -> None:
@@ -119,6 +132,9 @@ class MainWindow(QMainWindow):
         main.addActions([self.a_zoom_out, self.a_zoom_in, self.a_fit])
         main.addSeparator()
         main.addAction(self.a_clearscan)
+        button = main.widgetForAction(self.a_clearscan)
+        button.setMenu(self.handwriting_menu)
+        button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.addToolBar(main)
 
         fmt = QToolBar("format", self)
@@ -322,7 +338,8 @@ class MainWindow(QMainWindow):
         self._progress = QProgressDialog(tr("clearscan_running"), None, 0, self.doc.page_count, self)
         self._progress.setWindowModality(Qt.WindowModality.WindowModal)
         self._progress.setMinimumDuration(0)
-        self._job = _ClearScanJob(src, dst, lang.strip())
+        handwriting = next(m for m, a in self.handwriting_actions.items() if a.isChecked())
+        self._job = _ClearScanJob(src, dst, lang.strip(), handwriting)
         self._thread = QThread(self)
         self._job.moveToThread(self._thread)
         self._thread.started.connect(self._job.run)
