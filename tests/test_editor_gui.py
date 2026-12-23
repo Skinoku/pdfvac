@@ -6,8 +6,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("PDFEDIT_LANG", "en")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 
-from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
-from PySide6.QtGui import QIcon, QKeyEvent, QTextCursor  # noqa: E402
+from PIL import Image  # noqa: E402
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl  # noqa: E402
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QIcon, QKeyEvent, QTextCursor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from pdfedit.editor import app as editor_app  # noqa: E402
@@ -137,6 +138,43 @@ def test_drag_image(win, app):
     assert img.rect.width == pytest.approx(ov.img.rect.width, abs=0.5)
 
 
+def test_add_image_button_places_a_selected_movable_image(win, app, tmp_path, monkeypatch):
+    view = _load(win, app, make_mixed()[0])
+    path = tmp_path / "logo.png"
+    Image.new("RGB", (400, 400), "red").save(path)
+    monkeypatch.setattr(win.settings, "setValue", lambda *a: None)
+    monkeypatch.setattr(editor_app.QFileDialog, "getOpenFileName", lambda *a, **k: (str(path), ""))
+    before = len(win.doc.images(0))
+    win.a_add_image.trigger()
+    assert len(win.doc.images(0)) == before + 1
+    ov = _overlay(view, ImageOverlay, lambda o: o.isSelected())
+    old = ov.img.rect
+    block = next(b for b in win.doc.blocks(0) if b.rect.intersects(old))
+    hit = block.rect & old
+    start = QPointF((hit.x0 + hit.x1) / 2, (hit.y0 + hit.y1) / 2)
+    to_view = lambda p: view.mapFromScene(view.pages[0].layer.mapToScene(p))  # noqa: E731
+    left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    app.processEvents()
+    QTest.mousePress(view.viewport(), left, none, to_view(start))
+    QTest.mouseMove(view.viewport(), to_view(start + QPointF(40, 30)))
+    QTest.mouseRelease(view.viewport(), left, none, to_view(start + QPointF(40, 30)))
+    assert view.editor is None  # the text underneath didn't take the click
+    assert win.doc.images(0)[-1].rect.x0 == pytest.approx(old.x0 + 40, abs=2)
+    app.processEvents()
+    _key(app, view, Qt.Key.Key_Delete)  # still selected
+    assert len(win.doc.images(0)) == before
+
+
+def test_adding_a_broken_image_reports_it(win, app, tmp_path):
+    view = _load(win, app, make_mixed()[0])
+    errors = []
+    view.failed.disconnect()
+    view.failed.connect(errors.append)
+    (tmp_path / "bad.png").write_bytes(b"nothing")
+    view.add_image(str(tmp_path / "bad.png"))
+    assert errors and not win.doc.modified
+
+
 def test_lines_kept_until_the_paragraph_is_edited(win, app):
     view = _load(win, app, make_mixed()[0])
     ov = _overlay(view, BlockOverlay, lambda o: o.block.text.startswith("Each column"))
@@ -165,3 +203,57 @@ def test_main_sets_the_application_icon(app, monkeypatch):
     app.setWindowIcon(QIcon())
     assert editor_app.main([]) == 0
     assert not app.windowIcon().pixmap(64, 64).isNull()
+
+
+def _drop_files(win, app, *paths) -> bool:
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+    actions = Qt.DropAction.CopyAction | Qt.DropAction.MoveAction
+    buttons, mods = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    enter = QDragEnterEvent(QPoint(50, 50), actions, mime, buttons, mods)
+    app.sendEvent(win.view.viewport(), enter)
+    if not enter.isAccepted():
+        return False
+    drop = QDropEvent(QPointF(50, 50), actions, mime, buttons, mods)
+    drop.setDropAction(Qt.DropAction.MoveAction)
+    app.sendEvent(win, drop)
+    assert drop.isAccepted() and drop.dropAction() == Qt.DropAction.CopyAction
+    app.processEvents()
+    return True
+
+
+@pytest.fixture
+def opened(win, monkeypatch):
+    paths = []
+    monkeypatch.setattr(win, "open", paths.append)
+    return paths
+
+
+def test_dropping_a_file_opens_it(win, app, tmp_path, monkeypatch):
+    monkeypatch.setattr(win.settings, "setValue", lambda *a: None)
+    path = tmp_path / "Dropped file.PDF"
+    path.write_bytes(make_mixed()[0])
+    assert _drop_files(win, app, path)
+    assert win.doc.path == path and win.view.pages
+
+
+def test_dropping_while_editing_text_opens_the_file(win, app, tmp_path, opened):
+    view = _load(win, app, make_mixed()[0])
+    _click(view, _overlay(view, BlockOverlay, lambda o: o.block.text.startswith("Nota")).rect().center())
+    assert view.editor is not None
+    path = tmp_path / "scan.png"
+    path.touch()
+    assert _drop_files(win, app, path)
+    assert opened == [path]
+
+
+def test_unsuitable_drops_are_refused(win, app, tmp_path, opened):
+    pdf, other, text = tmp_path / "a.pdf", tmp_path / "b.pdf", tmp_path / "c.txt"
+    for p in (pdf, other, text):
+        p.touch()
+    assert not _drop_files(win, app, text)
+    assert not _drop_files(win, app, tmp_path)
+    assert not _drop_files(win, app, pdf, other)
+    win.a_open.setEnabled(False)  # as while drawing areas
+    assert not _drop_files(win, app, pdf)
+    assert opened == []

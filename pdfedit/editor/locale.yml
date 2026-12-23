@@ -49,6 +49,9 @@ tool_edit:
 tool_add_text:
   en: "Add text"
   it: "Aggiungi testo"
+add_image:
+  en: "Add image…"
+  it: "Aggiungi immagine…"
 clearscan:
   en: "Make Scan &Editable (ClearScan)…"
   it: "Rendi &modificabile la scansione (ClearScan)…"
@@ -139,6 +142,9 @@ pdf_filter:
 open_filter:
   en: "PDF and images (*.pdf *.png *.jpg *.jpeg *.tif *.tiff)"
   it: "PDF e immagini (*.pdf *.png *.jpg *.jpeg *.tif *.tiff)"
+image_filter:
+  en: "Images (*.png *.jpg *.jpeg *.tif *.tiff)"
+  it: "Immagini (*.png *.jpg *.jpeg *.tif *.tiff)"
 unsaved_title:
   en: "Unsaved changes"
   it: "Modifiche non salvate"

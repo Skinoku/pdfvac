@@ -99,7 +99,8 @@ fontconfig is missing. `python -m pdfedit edit [file.pdf]` works too inside
 a prepared venv.
 
 A PySide6 editor for born-digital PDFs and ClearScan output. Images
-(PNG, JPEG, TIFF) open as one-page PDFs.
+(PNG, JPEG, TIFF) open as one-page PDFs. A file can also be opened by dropping
+it from the file manager onto the window.
 
 ### Editing
 
@@ -114,6 +115,8 @@ A PySide6 editor for born-digital PDFs and ClearScan output. Images
 - **Formatting.** Font family (any installed font), size, bold, italic,
   colour and alignment, on the selection or on the word under the cursor.
 - **Add text** (`T`): click where the first line should start.
+- **Add image** (`I`): the chosen PNG, JPEG or TIFF lands in the middle of the
+  visible page, selected, at its natural size but at most half the page.
 - **Images.** Click to select, drag to move, drag the corner handle to
   resize (Shift frees the aspect ratio), and Delete removes the image.
 - **Undo/Redo** works on whole operations: page snapshots, not the MuPDF journal.

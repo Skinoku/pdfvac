@@ -265,6 +265,11 @@ class ImageOverlay(QGraphicsRectItem):
         self._pixels: QPixmap | None = None
         self._hole: QGraphicsRectItem | None = None
 
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
+            self.setZValue(2 if value else 0)  # above the text blocks, which would take its clicks
+        return super().itemChange(change, value)
+
     def _handle(self) -> QRectF:
         r = self.rect()
         h = self.HANDLE / max(0.1, self.page.view.zoom)
@@ -336,8 +341,11 @@ class ImageOverlay(QGraphicsRectItem):
             self._hole = None
         r = self.rect()
         if (r.topLeft() - orig.topLeft()).manhattanLength() > 0.2 or abs(r.width() - orig.width()) > 0.2:
-            self.page.view.apply(lambda: self.page.view.doc.move_image(
-                self.img, pymupdf.Rect(r.left(), r.top(), r.right(), r.bottom())), self.page.pno)
+            view, page = self.page.view, self.page
+            index = view.doc.images(page.pno).index(self.img)
+            view.apply(lambda: view.doc.move_image(
+                self.img, pymupdf.Rect(r.left(), r.top(), r.right(), r.bottom())), page.pno)
+            view.select_image(page, index)
         else:
             self.update()
 
@@ -610,6 +618,27 @@ class PageView(QGraphicsView):
         return min(range(len(self.pages)), key=lambda i: abs(self.pages[i].sceneBoundingRect().center().y()
                                                               - center.y()))
 
+    # --- images --------------------------------------------------------------------------
+
+    def add_image(self, path: str) -> None:
+        self.commit_edit()
+        self.tool_requested("edit")
+        page = self.pages[self.current_page()]
+        c = page.layer.mapFromScene(self.mapToScene(self.viewport().rect().center()))
+        before = len(self.doc.images(page.pno))
+        self.apply(lambda: self.doc.add_image(page.pno, path, pymupdf.Point(c.x(), c.y())), page.pno)
+        if len(self.doc.images(page.pno)) > before:
+            self.select_image(page, -1)
+
+    def select_image(self, page: PageItem, index: int) -> None:
+        page._build_overlays()
+        img = self.doc.images(page.pno)[index]
+        self.scene().clearSelection()
+        overlay = next(c for c in page.layer.childItems() if isinstance(c, ImageOverlay) and c.img is img)
+        overlay.setSelected(True)
+        overlay.setFocus()
+        self.setFocus()
+
     # --- text editing --------------------------------------------------------------------
 
     def begin_edit(self, page: PageItem, block: TextBlock, pos: QPointF) -> None:
@@ -638,6 +667,7 @@ class PageView(QGraphicsView):
         return cat.face(fam, False, False), 11.0, (0, 0, 0)
 
     def _open_editor(self, page, block, paras, frame, pos) -> None:
+        self.scene().clearSelection()
         self.editor = TextFrame(self, page, block, paras, frame)
         item = self.editor.text
         item.setFocus()
@@ -736,6 +766,14 @@ class PageView(QGraphicsView):
         if self.areas and self.areas.key(event.key()):
             return
         super().keyPressEvent(event)
+
+    # --- drag and drop -------------------------------------------------------------------
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.ignore()  # files go to the main window, not into the text being edited
+        else:
+            super().dragEnterEvent(event)
 
     # --- mouse ---------------------------------------------------------------------------
 

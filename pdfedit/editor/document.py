@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import io
 import os
 import re
 import statistics
@@ -10,12 +11,13 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pymupdf
+from PIL import Image, ImageOps
 
 from ..arrange import PageRef, apply
 from ..fonts import FontCatalog, FontFace, metrics
 from ..recreate import PREFIX, load_face
 from ..writer import FontSet, resources_dict
-from .typeset import BREAK, Frame, Para, Span, flatten, typeset
+from .typeset import BREAK, Frame, Para, Span, flatten, typeset, unrotated_transform
 
 _SUBSET = re.compile(r"^[A-Z]{6}\+")
 _STYLE_WORDS = re.compile(r"(bold|italic|oblique|regular|roman|book|medium|semibold|black|light|mt|ps|std|pro)", re.I)
@@ -47,7 +49,7 @@ class TextBlock:
 class ImageRef:
     page: int
     xref: int
-    name: str
+    names: tuple[str, ...]  # each insertion of an image gets its own resource name
     rect: pymupdf.Rect
     occurrence: int  # among placements of the same image on the page
 
@@ -380,7 +382,10 @@ class EditableDocument:
     def images(self, pno: int) -> list[ImageRef]:
         if pno not in self._images:
             page = self.doc[pno]
-            names = {it[0]: it[7] for it in page.get_images(full=True) if it[9] == 0}
+            names: dict[int, tuple[str, ...]] = {}
+            for it in page.get_images(full=True):
+                if it[9] == 0:
+                    names[it[0]] = (*names.get(it[0], ()), it[7])
             seen: dict[int, int] = {}
             out = []
             for info in page.get_image_info(xrefs=True):
@@ -463,6 +468,22 @@ class EditableDocument:
             return
         with self._op("add text", pno):
             typeset(self.doc, self.doc[pno], paras, frame, self.catalog)
+
+    def add_image(self, pno: int, path: str | Path, center: pymupdf.Point) -> None:
+        """Places an image file, upright, as near to center (in unrotated page space) as the page allows."""
+        data, w, h = _load_image(path)
+        page = self.doc[pno]
+        area = page.rect * page.derotation_matrix
+        if page.rotation % 180:
+            w, h = h, w
+        k = min(1.0, area.width / 2 / w, area.height / 2 / h)
+        w, h = w * k, h * k
+        x = min(max(center.x - w / 2, area.x0), area.x1 - w)
+        y = min(max(center.y - h / 2, area.y0), area.y1 - h)
+        # insert_image goes through transformation_matrix, which is off on rotated, cropped pages
+        rect = pymupdf.Rect(x, y, x + w, y + h) * ~unrotated_transform(page) * page.transformation_matrix
+        with self._op("add image", pno):
+            page.insert_image(rect, stream=data, rotate=page.rotation, keep_proportion=False)
 
     def move_image(self, img: ImageRef, rect: pymupdf.Rect) -> None:
         with self._op("move image", img.page):
@@ -557,7 +578,9 @@ class EditableDocument:
         fd, tmp = tempfile.mkstemp(prefix=".pdfedit-", suffix=".pdf", dir=path.parent)
         os.close(fd)
         try:
-            self.doc.save(tmp, garbage=3, deflate=True, use_objstms=1)
+            # from a copy: garbage collection renumbers the objects the undo steps refer to
+            with pymupdf.open("pdf", self.doc.tobytes()) as copy:
+                copy.save(tmp, garbage=3, deflate=True, use_objstms=1)
             os.replace(tmp, path)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
@@ -615,13 +638,29 @@ def _restore(doc: pymupdf.Document, snap: dict[int, tuple[str, bytes | None]]) -
             doc.update_stream(xref, data, compress=True)
 
 
+def _load_image(path: str | Path) -> tuple[bytes, float, float]:
+    """The file's data, turned upright, and its natural size in pt."""
+    data = Path(path).read_bytes()
+    with Image.open(io.BytesIO(data)) as img:
+        dpi = [float(v) if v > 1 else 96.0 for v in img.info.get("dpi", (96, 96))]
+        if img.getexif().get(0x0112, 1) != 1:  # PDF viewers ignore the EXIF orientation of photos
+            fmt = img.format
+            if img.getexif()[0x0112] >= 5:
+                dpi.reverse()
+            img = ImageOps.exif_transpose(img)
+            out = io.BytesIO()
+            img.save(out, fmt, **({"quality": 95, "subsampling": 0} if fmt == "JPEG" else {}))
+            data = out.getvalue()
+        return data, img.width * 72 / dpi[0], img.height * 72 / dpi[1]
+
+
 def _patch_do(doc: pymupdf.Document, img: ImageRef, rect: pymupdf.Rect | None) -> None:
     """Rewrites one placement of an image on its page only (other pages may share it)."""
     page = doc[img.page]
     page.clean_contents()
     xref = page.get_contents()[0]
     data = doc.xref_stream(xref)
-    hits = list(re.finditer(rb"/" + re.escape(img.name.encode()) + rb"\s+Do\b", data))
+    hits = list(re.finditer(rb"/(?:" + b"|".join(re.escape(n.encode()) for n in img.names) + rb")\s+Do\b", data))
     if img.occurrence >= len(hits):
         raise ValueError("image is not drawn directly by the page")
     hit = hits[img.occurrence]

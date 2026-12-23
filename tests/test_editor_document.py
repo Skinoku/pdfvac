@@ -1,5 +1,6 @@
 import pymupdf
 import pytest
+from PIL import Image
 
 from pdfedit.editor.document import EditableDocument
 from pdfedit.editor.typeset import BREAK, Frame, Para, Span, flatten
@@ -88,6 +89,78 @@ def test_alignments_and_paragraphs(mixed):
     assert destra[2] == pytest.approx(400, abs=1)
     first_line = [w for w in words if w[4] == "parola" and abs(w[3] - words[-1][3]) > 1]
     assert max(w[2] for w in first_line) == pytest.approx(400, abs=1)  # justified to the edge
+
+
+def _png(path, size=(60, 30), **kw):
+    Image.new("RGB", size, "red").save(path, **kw)
+    return path
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+@pytest.mark.parametrize("crop", [False, True])
+def test_added_image_is_upright_where_asked(tmp_path, rotation, crop):
+    src = pymupdf.open()
+    page = src.new_page(width=400, height=600)
+    if crop:
+        page.set_cropbox(pymupdf.Rect(30, 40, 380, 580))
+    page.set_rotation(rotation)
+    doc = EditableDocument(src.tobytes())
+    doc.add_image(0, _png(tmp_path / "a.png", dpi=(72, 72)), pymupdf.Point(150, 200))
+    r = doc.images(0)[0].rect
+    assert ((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2) == pytest.approx((150, 200), abs=0.01)
+    shown = pymupdf.Matrix(doc.doc[0].get_image_info()[0]["transform"]) * doc.doc[0].rotation_matrix
+    assert (shown.a, shown.b, shown.c, shown.d) == pytest.approx((60, 0, 0, 30), abs=0.1)
+
+
+def test_added_image_stays_on_the_page(tmp_path):
+    doc = EditableDocument(make_born_digital()[0])
+    n, page = len(doc.images(0)), doc.page_rect(0)
+    doc.add_image(0, _png(tmp_path / "big.png", (4000, 1000)), pymupdf.Point(0, 0))
+    r = doc.images(0)[-1].rect
+    assert tuple(r) == pytest.approx((0, 0, page.width / 2, page.width / 8), abs=0.1)
+    doc.undo()
+    assert len(doc.images(0)) == n
+    doc.redo()
+    assert len(doc.images(0)) == n + 1
+
+
+def test_added_photo_follows_its_exif_orientation(tmp_path):
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    doc = EditableDocument(make_mixed()[0])
+    doc.add_image(0, _png(tmp_path / "p.jpg", exif=exif, dpi=(72, 72)), pymupdf.Point(200, 200))
+    r = doc.images(0)[-1].rect
+    assert (r.width, r.height) == pytest.approx((30, 60), abs=0.1)
+
+
+def test_same_image_added_twice_moves_independently(tmp_path):
+    src = pymupdf.open()
+    src.new_page()
+    doc = EditableDocument(src.tobytes())
+    path = _png(tmp_path / "a.png", dpi=(72, 72))
+    for x in (100, 300):
+        doc.add_image(0, path, pymupdf.Point(x, 100))
+    for i, y in ((0, 400), (1, 500)):
+        doc.move_image(doc.images(0)[i], pymupdf.Rect(100, y, 160, y + 30))
+    assert [round(i.rect.y0) for i in doc.images(0)] == [400, 500]
+    doc.delete_image(doc.images(0)[0])
+    assert [round(i.rect.y0) for i in doc.images(0)] == [500]
+
+
+def test_undo_and_adding_images_work_after_saving(tmp_path):
+    src = pymupdf.open()
+    for t in "abc":
+        src.new_page().insert_text((50, 50), t)
+    src.delete_page(0)  # an unused object, so that saving renumbers
+    doc = EditableDocument(src.tobytes())
+    path = _png(tmp_path / "a.png")
+    doc.add_image(1, path, pymupdf.Point(200, 200))
+    doc.save(tmp_path / "out.pdf")
+    doc.undo()
+    assert doc.images(1) == []
+    doc.add_image(0, path, pymupdf.Point(200, 200))
+    assert len(doc.images(0)) == 1
+    assert [p.get_text().strip() for p in doc.doc] == ["b", "c"]
 
 
 def test_move_and_delete_image(tmp_path):

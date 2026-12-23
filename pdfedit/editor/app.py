@@ -5,7 +5,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSettings, Qt, QThread, Signal
+from PySide6.QtCore import QObject, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QKeySequence, QTextCharFormat
 from PySide6.QtWidgets import (QApplication, QColorDialog, QDoubleSpinBox, QFileDialog, QFontComboBox, QLabel,
                                QMainWindow, QMenu, QMessageBox, QProgressDialog, QToolBar, QToolButton)
@@ -19,6 +19,7 @@ from .pdfvac_tools import OcrDialog, OptimizeDialog, RunDialog, ToolDialog
 from .view import S, PageView
 
 ICON = Path(__file__).resolve().parents[2] / "pdfvac-logo" / "svg" / "pdfvac-icon.svg"
+OPENABLE = {".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff"}
 
 
 class _ClearScanJob(QObject):
@@ -48,6 +49,7 @@ class MainWindow(QMainWindow):
         self.doc: EditableDocument | None = None
         self.view = PageView(self)
         self.setCentralWidget(self.view)
+        self.setAcceptDrops(True)
         self.page_label = QLabel()
         self.zoom_label = QLabel()
         self.statusBar().addPermanentWidget(self.page_label)
@@ -106,6 +108,7 @@ class MainWindow(QMainWindow):
                                         "edit-select-text", True)
         self.a_tool_text = self._action("tool_add_text", lambda: self.view.tool_requested("add_text"), "T",
                                         "insert-text", True)
+        self.a_add_image = self._action("add_image", self.add_image, "I", "insert-image")
         tools = QActionGroup(self)
         for a in (self.a_tool_edit, self.a_tool_text):
             tools.addAction(a)
@@ -119,7 +122,7 @@ class MainWindow(QMainWindow):
         m = self.menuBar().addMenu(tr("menu_edit"))
         m.addActions([self.a_undo, self.a_redo])
         m.addSeparator()
-        m.addActions([self.a_tool_edit, self.a_tool_text])
+        m.addActions([self.a_tool_edit, self.a_tool_text, self.a_add_image])
         m = self.menuBar().addMenu(tr("menu_view"))
         m.addActions([self.a_zoom_in, self.a_zoom_out, self.a_fit])
         m = self.menuBar().addMenu(tr("menu_tools"))
@@ -142,7 +145,7 @@ class MainWindow(QMainWindow):
         main.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonFollowStyle)
         main.addActions([self.a_open, self.a_save, self.a_undo, self.a_redo])
         main.addSeparator()
-        main.addActions([self.a_tool_edit, self.a_tool_text])
+        main.addActions([self.a_tool_edit, self.a_tool_text, self.a_add_image])
         main.addSeparator()
         main.addActions([self.a_zoom_out, self.a_zoom_in, self.a_fit])
         main.addSeparator()
@@ -257,7 +260,7 @@ class MainWindow(QMainWindow):
         for a in (self.a_zoom_in, self.a_zoom_out, self.a_fit):
             a.setEnabled(has)
         for a in (self.a_save, self.a_save_as, self.a_clearscan, self.a_tool_edit, self.a_tool_text,
-                  self.a_organize):
+                  self.a_add_image, self.a_organize):
             a.setEnabled(has and not areas)
         for a in (self.a_open, self.a_ocr, self.a_optimize):
             a.setEnabled(not areas)
@@ -290,6 +293,32 @@ class MainWindow(QMainWindow):
             return
         self.settings.setValue("last_dir", str(path.parent))
         self._set_doc(doc)
+
+    def _dropped_file(self, event) -> Path | None:
+        # some platforms deliver drops even while a modal dialog is open
+        if self._job or not self.a_open.isEnabled() or QApplication.activeModalWidget():
+            return None
+        urls = event.mimeData().urls()
+        if len(urls) != 1 or not urls[0].isLocalFile():
+            return None
+        path = Path(urls[0].toLocalFile())
+        return path if path.suffix.lower() in OPENABLE and path.is_file() else None
+
+    def dragEnterEvent(self, event) -> None:
+        if self._dropped_file(event):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+
+    def dropEvent(self, event) -> None:
+        path = self._dropped_file(event)
+        if not path:
+            return
+        # never a move: the file manager would delete the original
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        self.activateWindow()
+        # deferred: a prompt shown from here would block the file manager until answered
+        QTimer.singleShot(0, self, lambda: self.open(path))
 
     def _set_doc(self, doc: EditableDocument) -> None:
         self.doc = doc
@@ -368,6 +397,17 @@ class MainWindow(QMainWindow):
             event.accept()
         else:
             event.ignore()
+
+    # --- images --------------------------------------------------------------------------
+
+    def add_image(self) -> None:
+        if not self.doc or self._job:
+            return
+        start = self.settings.value("last_image_dir") or self.settings.value("last_dir", str(Path.home()))
+        path, _ = QFileDialog.getOpenFileName(self, tr("add_image"), start, tr("image_filter"))
+        if path:
+            self.settings.setValue("last_image_dir", str(Path(path).parent))
+            self.view.add_image(path)
 
     # --- pages ---------------------------------------------------------------------------
 
