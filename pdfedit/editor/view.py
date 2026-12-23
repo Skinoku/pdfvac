@@ -252,6 +252,7 @@ class BlockOverlay(QGraphicsRectItem):
 
 class ImageOverlay(QGraphicsRectItem):
     HANDLE = 7.0
+    PAGE_SIZED = 0.8  # share of the page an image covers to need selecting before it can be dragged
 
     def __init__(self, page: PageItem, img: ImageRef):
         super().__init__(_rect(img.rect), page.layer)
@@ -260,14 +261,18 @@ class ImageOverlay(QGraphicsRectItem):
         self.setAcceptHoverEvents(True)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsFocusable)
-        self.setCursor(Qt.CursorShape.SizeAllCursor)
+        page_rect = page.layer.mapRectFromParent(page._rect)
+        shown = self.rect() & page_rect
+        self.page_sized = shown.width() * shown.height() >= self.PAGE_SIZED * page_rect.width() * page_rect.height()
+        self._update_cursor(QPointF())
         self._drag: tuple[str, QPointF, QRectF] | None = None
         self._pixels: QPixmap | None = None
         self._hole: QGraphicsRectItem | None = None
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
-            self.setZValue(2 if value else 0)  # above the text blocks, which would take its clicks
+            # above the text blocks, which would take its clicks; a page-sized one would take all of theirs
+            self.setZValue(2 if value and not self.page_sized else 0)
         return super().itemChange(change, value)
 
     def _handle(self) -> QRectF:
@@ -275,9 +280,16 @@ class ImageOverlay(QGraphicsRectItem):
         h = self.HANDLE / max(0.1, self.page.view.zoom)
         return QRectF(r.right() - h, r.bottom() - h, h, h)
 
+    def _update_cursor(self, pos: QPointF) -> None:
+        if self.isSelected() and self._handle().contains(pos):
+            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        elif self.page_sized and not self.isSelected():
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        else:
+            self.setCursor(Qt.CursorShape.SizeAllCursor)
+
     def hoverMoveEvent(self, event):
-        on = self.isSelected() and self._handle().contains(event.pos())
-        self.setCursor(Qt.CursorShape.SizeFDiagCursor if on else Qt.CursorShape.SizeAllCursor)
+        self._update_cursor(event.pos())
 
     def hoverEnterEvent(self, event):
         self.update()
@@ -303,10 +315,15 @@ class ImageOverlay(QGraphicsRectItem):
         if view.tool != "edit" or event.button() != Qt.MouseButton.LeftButton:
             event.ignore()
             return
+        draggable = self.isSelected() or not self.page_sized
         view.commit_edit()
         self.scene().clearSelection()
         self.setSelected(True)
         self.setFocus()
+        self._update_cursor(event.pos())
+        event.accept()
+        if not draggable:
+            return
         mode = "resize" if self._handle().contains(event.pos()) else "move"
         self._drag = (mode, event.pos(), QRectF(self.rect()))
         self._pixels = self.page.crop(self.rect())
@@ -314,7 +331,6 @@ class ImageOverlay(QGraphicsRectItem):
         self._hole.setBrush(QBrush(Qt.GlobalColor.white))
         self._hole.setPen(Qt.PenStyle.NoPen)
         self._hole.setZValue(self.zValue() - 0.5)
-        event.accept()
 
     def mouseMoveEvent(self, event):
         if not self._drag:
@@ -468,7 +484,10 @@ class TextFrame(QGraphicsRectItem):
     def _width_handle(self) -> QRectF:
         r = self.rect()
         h = self.HANDLE / max(0.1, self.view.zoom)
-        return QRectF(r.right() - h / 2, r.center().y() - h, h, 2 * h)
+        return QRectF(r.right() - min(h / 2, self.PAD), r.center().y() - h, h, 2 * h)  # clear of the text, which is on top
+
+    def boundingRect(self) -> QRectF:
+        return self.rect().adjusted(-2, -2, 2, 2).united(self._width_handle())
 
     def shape(self) -> QPainterPath:
         # only the border and the handle belong to the frame: clicks inside go to the text
@@ -476,9 +495,9 @@ class TextFrame(QGraphicsRectItem):
         path.addRect(self.rect().adjusted(-2, -2, 2, 2))
         inner = QPainterPath()
         inner.addRect(self.rect().adjusted(self.PAD - 0.5, self.PAD - 0.5, -self.PAD + 0.5, -self.PAD + 0.5))
-        path = path.subtracted(inner)
-        path.addRect(self._width_handle())
-        return path
+        handle = QPainterPath()
+        handle.addRect(self._width_handle())
+        return path.subtracted(inner).united(handle)  # addRect would punch a hole where the two overlap
 
     def paint(self, painter, option, widget=None):
         super().paint(painter, option, widget)
@@ -594,6 +613,8 @@ class PageView(QGraphicsView):
 
     def set_zoom(self, zoom: float) -> None:
         zoom = min(8.0, max(0.1, zoom))
+        if self.editor:
+            self.editor.prepareGeometryChange()  # its handle keeps the same size on screen
         self.setTransform(QTransform.fromScale(zoom, zoom))
         self.zoom = zoom
         self.zoomChanged.emit(zoom)

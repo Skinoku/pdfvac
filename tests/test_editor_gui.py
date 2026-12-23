@@ -1,5 +1,6 @@
 import os
 
+import pymupdf
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -136,6 +137,66 @@ def test_drag_image(win, app):
     assert img.rect.x0 == pytest.approx(ov.img.rect.x0 + 100, abs=2)
     assert img.rect.y0 == pytest.approx(ov.img.rect.y0 + 50, abs=2)
     assert img.rect.width == pytest.approx(ov.img.rect.width, abs=0.5)
+
+
+def _with_background(pdf: bytes) -> bytes:
+    doc = pymupdf.open("pdf", pdf)
+    background = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 80))
+    background.clear_with(230)
+    doc[0].insert_image(doc[0].rect, pixmap=background, overlay=False, keep_proportion=False)
+    return doc.tobytes()
+
+
+def _drag(view, start: QPointF, delta: QPointF):
+    a, b = (view.mapFromScene(view.pages[0].layer.mapToScene(p)) for p in (start, start + delta))
+    left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    QTest.mousePress(view.viewport(), left, none, a)
+    QTest.mouseMove(view.viewport(), b)
+    QTest.mouseRelease(view.viewport(), left, none, b)
+
+
+def test_page_sized_image_moves_only_once_selected(win, app):
+    view = _load(win, app, _with_background(make_mixed()[0]))
+    background = _overlay(view, ImageOverlay, lambda o: o.page_sized)
+    old, empty = background.img.rect, QPointF(500, 780)
+    _drag(view, empty, QPointF(-40, -30))
+    assert background.isSelected() and not win.doc.modified
+    _drag(view, empty, QPointF(-40, -30))
+    assert win.doc.modified
+    moved = next(i for i in win.doc.images(0) if i.xref == background.img.xref)
+    assert moved.rect.x0 == pytest.approx(old.x0 - 40, abs=2)
+
+
+def test_text_stays_clickable_over_a_selected_page_sized_image(win, app):
+    view = _load(win, app, _with_background(make_mixed()[0]))
+    _click(view, QPointF(500, 780))
+    assert _overlay(view, ImageOverlay, lambda o: o.page_sized).isSelected()
+    _click(view, _overlay(view, BlockOverlay, lambda o: o.block.text.startswith("Nota")).rect().center())
+    assert view.editor is not None and not win.doc.modified
+
+
+@pytest.mark.parametrize("zoom", [0.5, 1, 3])
+@pytest.mark.parametrize("across", [0.15, 0.5, 0.85])
+def test_width_handle_works_over_a_page_wide_image(win, app, zoom, across):
+    view = _load(win, app, _with_background(make_mixed()[0]))
+    ov = _overlay(view, BlockOverlay, lambda o: o.block.text.startswith("Nota"))
+    view.begin_edit(view.pages[0], ov.block, ov.rect().center())
+    view.set_zoom(zoom)
+    editor = view.editor
+    view.centerOn(editor)
+    images = [i.rect for i in win.doc.images(0)]
+    width, handle = editor.width, editor._width_handle()
+    start = view.mapFromScene(editor.mapToScene(
+        QPointF(handle.left() + across * handle.width(), handle.center().y())))
+    end = start + QPoint(round(30 * zoom), 0)
+    left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    QTest.mousePress(view.viewport(), left, none, start)
+    QTest.mouseMove(view.viewport(), end)
+    QTest.mouseRelease(view.viewport(), left, none, end)
+    assert view.editor is editor
+    assert editor.width == pytest.approx(width + 30, abs=2)
+    view.commit_edit()
+    assert [i.rect for i in win.doc.images(0)] == images
 
 
 def test_add_image_button_places_a_selected_movable_image(win, app, tmp_path, monkeypatch):

@@ -118,7 +118,9 @@ it from the file manager onto the window.
 - **Add image** (`I`): the chosen PNG, JPEG or TIFF lands in the middle of the
   visible page, selected, at its natural size but at most half the page.
 - **Images.** Click to select, drag to move, drag the corner handle to
-  resize (Shift frees the aspect ratio), and Delete removes the image.
+  resize (Shift frees the aspect ratio), and Delete removes the image. An image
+  covering most of the page, such as a scan, must be selected before it can be
+  dragged.
 - **Undo/Redo** works on whole operations: page snapshots, not the MuPDF journal.
   Inside an open text block it first undoes the typing.
 - **Make Scan Editable** (`Ctrl+Shift+R`) runs ClearScan on the open
