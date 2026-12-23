@@ -1,4 +1,6 @@
 import os
+import threading
+import time
 
 import pymupdf
 import pytest
@@ -12,6 +14,7 @@ from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl  # noqa:
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QIcon, QKeyEvent, QTextCursor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
+from pdfedit import clearscan  # noqa: E402
 from pdfedit.editor import app as editor_app  # noqa: E402
 from pdfedit.editor.app import MainWindow  # noqa: E402
 from pdfedit.editor.document import EditableDocument  # noqa: E402
@@ -257,6 +260,48 @@ def test_clearscan_button_offers_handwriting_choice(win):
     assert button.menu() is win.handwriting_menu
     assert button.popupMode() == QToolButton.ToolButtonPopupMode.MenuButtonPopup
     assert sum(a.isChecked() for a in win.handwriting_actions.values()) == 1
+
+
+def _run_clearscan(win, app, monkeypatch, convert):
+    monkeypatch.setattr(clearscan, "convert", convert)
+    win._lang, win._rest = "eng", "keep"
+    win._run_clearscan()
+    deadline = time.monotonic() + 20
+    while win._job and time.monotonic() < deadline:
+        yield
+        app.processEvents()
+    assert not win._job
+
+
+def test_clearscan_progress_is_shown_from_the_ui_thread(win, app, monkeypatch):
+    _load(win, app, make_mixed()[0])
+    threads = set()
+    show = QtWidgets.QProgressDialog.setValue
+    monkeypatch.setattr(QtWidgets.QProgressDialog, "setValue",
+                        lambda self, v: (threads.add(threading.get_ident()), show(self, v))[1])
+
+    def convert(src, dst, opts, progress, **kwargs):
+        progress(1, 1)
+        dst.write_bytes(src.read_bytes())
+        return {"converted": 1, "copied": 0, "recreated": 0}
+    for _ in _run_clearscan(win, app, monkeypatch, convert):
+        pass
+    assert threads == {threading.get_ident()}
+    assert win.doc.name == "t_editable.pdf"
+
+
+def test_clearscan_can_be_cancelled(win, app, monkeypatch):
+    _load(win, app, make_mixed()[0])
+    before, folder = win.doc, []
+
+    def convert(src, dst, opts, cancelled, **kwargs):
+        folder.append(src.parent)
+        while not cancelled():
+            time.sleep(0.01)
+        raise clearscan.Cancelled
+    for _ in _run_clearscan(win, app, monkeypatch, convert):
+        win._progress.canceled.emit()  # what its button does
+    assert win.doc is before and not folder[0].exists()
 
 
 def test_main_sets_the_application_icon(app, monkeypatch):

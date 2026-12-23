@@ -45,3 +45,20 @@ def test_paragraph_without_measurable_ink_still_gets_a_size():
     line = Line([Word("ghost", (100, 100, 180, 130), 50)], (100, 100, 180, 130), baseline=125)
     match.assign([Paragraph([line], line.box)], {}, FontCatalog.system(), 300)
     assert line.size_px > 0 and line.words[0].origin_x == 100
+
+
+def test_a_slant_needs_evidence(monkeypatch):
+    cat = FontCatalog.system()
+    if not cat.has_style("Arial", False, True):
+        pytest.skip("Arial not installed")
+    gray, words, _ = _scan_line(cat.face("Arial", False, False), 46, "02/03/2028")
+    dark, line = (255 - gray).astype(np.float32) / 255, Line(words, (0, 0, gray.shape[1], gray.shape[0]))
+    sample = match.measure(words[0], dark, gray < 128, line.box)
+    real = match.score
+    for lead, italic in ((0.02, False), (0.2, True)):
+        def score(s, face, size=None, lead=lead):
+            dist, px, g = real(s, face, size)
+            return (0.3 - lead * face.italic + face.bold, px, g)
+        monkeypatch.setattr(match, "score", score)
+        match.assign([Paragraph([line], line.box)], {id(words[0]): sample}, cat, 300)
+        assert words[0].face.italic == italic

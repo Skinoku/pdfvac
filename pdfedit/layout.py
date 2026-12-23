@@ -26,7 +26,9 @@ def split_line(ln: Line) -> list[Line]:
     limit = max(2.0 * h, 4.0 * max(typical, 1))
     parts, cur = [], [words[0]]
     for gap, w in zip(gaps, words[1:]):
-        if gap > limit:
+        # in a table the typical gap is itself a gutter, and the cells beside it may sit between two rows
+        staggered = abs(sum(w.box[1::2]) - sum(cur[-1].box[1::2])) / 2 > 0.4 * h
+        if gap > limit or staggered and gap > 2.0 * h:
             parts.append(cur)
             cur = []
         cur.append(w)
@@ -156,7 +158,9 @@ def _xy_cut(items: list[tuple[Box, object]]) -> list[object]:
 
 
 def rebuild(paragraphs: list[Paragraph], rules: list[Rule]) -> list[Paragraph]:
-    lines = [part for p in paragraphs for ln in p.lines for row in split_rows(ln) for part in split_line(row)]
+    # rows again within a cell: a taller cell beside it can hold two of them together
+    lines = [row for p in paragraphs for ln in p.lines for whole in split_rows(ln) for part in split_line(whole)
+             for row in split_rows(part)]
     out = []
     for blk in _blocks(lines, rules):
         for par in _paragraphs(blk):

@@ -1,6 +1,11 @@
-import pymupdf
+import io
+import time
 
-from pdfedit.clearscan import Options, convert
+import pymupdf
+import pytest
+
+from pdfedit import clearscan
+from pdfedit.clearscan import Cancelled, Options, convert
 
 from .conftest import needs_tesseract
 from .synth import evaluate, make_born_digital, make_mixed, scan
@@ -77,7 +82,7 @@ def test_page_is_turned_only_when_that_clearly_reads_better(monkeypatch):
     page[:40, :40] = 0
     monkeypatch.setattr(clearscan.imaging, "background", lambda gray, dpi: np.full_like(gray, 255))
     for good, turns in (([1, 0, 0, 20], 3), ([10, 0, 11, 0], 0), ([0, 2, 0, 0], 0)):
-        assert clearscan._turns(page, 300, Options(), True) == turns
+        assert clearscan._turns(page, 300, Options()) == turns
 
 
 def test_handwriting_mode_decides_what_stays_an_image():
@@ -91,3 +96,22 @@ def test_handwriting_mode_decides_what_stays_an_image():
     assert not _is_suspect(scrawl, object(), 40, Options(handwriting="text"))
     unmatched = Word("CORGIAT", (0, 0, 1, 1), 12)
     assert _is_suspect(unmatched, object(), 40, Options(handwriting="text"))  # no font to draw it with
+
+
+@needs_tesseract("eng")
+def test_cancelling_stops_the_workers_at_once(tmp_path):
+    src = tmp_path / "scan.pdf"
+    src.write_bytes(scan(make_born_digital()[0]))
+    asked = time.monotonic() + 1
+    with pytest.raises(Cancelled):
+        convert(src, tmp_path / "out.pdf", Options(lang="eng"), cancelled=lambda: time.monotonic() > asked)
+    assert time.monotonic() - asked < 3
+    assert not (tmp_path / "out.pdf").exists()
+
+
+def test_workers_are_limited_by_free_memory(monkeypatch):
+    monkeypatch.setattr(clearscan.os, "cpu_count", lambda: 8)
+    monkeypatch.setattr("builtins.open", lambda *a: io.StringIO(f"MemAvailable: {free * 1024} kB\n"))
+    for free, jobs in ((100, 1), (3 * clearscan.PAGE_MEMORY, 3), (10 ** 6, 8)):
+        assert clearscan._default_jobs(20) == jobs
+    assert clearscan._default_jobs(2) == 2

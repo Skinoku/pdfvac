@@ -33,6 +33,11 @@ def paper_color(rgb: np.ndarray, gray: np.ndarray) -> RGB:
     return tuple(int(v) for v in np.median(rgb[bright], axis=0))
 
 
+def white_balance(rgb: np.ndarray, paper: RGB) -> np.ndarray:
+    levels = np.arange(256, dtype=np.float32)[:, None] * (255.0 / np.maximum(np.array(paper, np.float32), 1))
+    return cv2.LUT(rgb, np.clip(levels, 0, 255).astype(np.uint8)[:, None, :])
+
+
 def binarize(norm: np.ndarray) -> np.ndarray:
     t, _ = cv2.threshold(norm, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     return norm < min(t, 200)

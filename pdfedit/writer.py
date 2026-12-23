@@ -13,6 +13,7 @@ from fontTools import subset
 from fontTools.ttLib import TTFont
 
 from .areas import PageAreas, convert, pdf_to_view, text_centre, visible_box
+from .erase import erase_converted
 from .fonts import FontCatalog, FontFace, font_file, hb_font, metrics
 from .model import Figure, Line, PageLayout, Word
 
@@ -289,12 +290,15 @@ def _except_inside(layout: PageLayout, px: float, w: float, h: float, m: pymupdf
 def _remove_text(page: pymupdf.Page, areas: PageAreas) -> None:
     """Drops the page's own words, such as an old OCR layer, from the included areas."""
     found = False
-    for w in page.get_text("words"):
+    flags = pymupdf.TEXTFLAGS_WORDS
+    upright = {(b["number"], i): abs(ln["dir"][0]) > abs(ln["dir"][1])
+               for b in page.get_text("dict", flags=flags)["blocks"] for i, ln in enumerate(b.get("lines", []))}
+    for w in page.get_text("words", flags=flags):
         if not areas.included(*text_centre(w[:4], page)):
             continue
         r = pymupdf.Rect(w[:4])
         # a thin band through the word never touches its neighbours
-        dx, dy = (0.02, 0.35) if r.width >= r.height else (0.35, 0.02)
+        dx, dy = (0.02, 0.35) if upright.get((w[5], w[6]), True) else (0.35, 0.02)
         dx, dy = dx * r.width, dy * r.height
         page.add_redact_annot(pymupdf.Rect(r.x0 + dx, r.y0 + dy, r.x1 - dx, r.y1 - dy))
         found = True
@@ -376,7 +380,7 @@ class PdfBuilder:
         self.doc.save(path, garbage=4, deflate=True, use_objstms=1)
 
     def _overlay(self, page: pymupdf.Page, out: _Output, struct_doc: int) -> tuple[list[str], list[int]]:
-        """Draws the layout on a copied page, whose own content is clipped to the excluded areas."""
+        """Draws the layout on a copied page, whose own content is reduced to the excluded areas."""
         doc, layout, areas = self.doc, out.layout, _upright(self.doc, page, out.areas)
         page = doc[page.number]
         _remove_text(page, areas)
@@ -399,12 +403,12 @@ class PdfBuilder:
         for face, ef in self.fonts.fonts.items():
             ef.name = names[face]
 
-        shown = []
-        for r in layout.original:
-            x0, y0, x1, y1 = convert([v * px for v in r], to_pdf)
-            shown.append(f"{_num(x0)} {_num(y0)} {_num(x1 - x0)} {_num(y1 - y0)} re")
+        shown = [convert([v * px for v in r], to_pdf) for r in layout.original]
+        # without a clip, an image moved in the editor is still seen whole
+        clip = [] if erase_converted(page, shown) else [
+            *(f"{_num(x0)} {_num(y0)} {_num(x1 - x0)} {_num(y1 - y0)} re" for x0, y0, x1, y1 in shown), "W n"]
         before = [place, *back, "Q"] if back else []
-        _surround(doc, page, "\n".join([*before, "q", *shown, "W n"]), "\n".join(["Q", place, *content, "Q"]))
+        _surround(doc, page, "\n".join([*before, "q", *clip]), "\n".join(["Q", place, *content, "Q"]))
         own_resources(doc, page)
         for key, entries in resources.items():
             res_xref, prefix = resources_dict(doc, page.xref)

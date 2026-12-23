@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     cs.add_argument("input", type=Path)
     cs.add_argument("-o", "--output", type=Path)
     cs.add_argument("-l", "--lang", default="ita+eng", help="Tesseract languages (default: ita+eng)")
-    cs.add_argument("-j", "--jobs", type=int, help="parallel pages (default: all cores)")
+    cs.add_argument("-j", "--jobs", type=int, help="parallel pages (default: all cores, fewer when memory is short)")
     cs.add_argument("--pages", help="e.g. 1-3,7 (default: all)")
     cs.add_argument("--background", choices=["auto", "keep", "none"], default="auto",
                     help="auto: plain paper is dropped, textured/coloured paper kept as an image")

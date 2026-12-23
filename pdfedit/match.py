@@ -17,6 +17,7 @@ STYLES = ((False, False), (True, False), (False, True), (True, True))
 WIDTH_WEIGHT = 1.5
 STYLE_MARGIN = 0.03  # a word leaves the paragraph's style only on clearer evidence
 NOISY_MARGIN = 0.3  # the same, relative to how badly the paragraph's own style fits (rough scans)
+SLANT_MARGIN = 0.04  # digits and slashes alone fit an italic almost as well
 LONE_MARGIN = 0.08  # for a line or two of text to leave the page's main family
 PER_PARAGRAPH = 6
 COMMON = {fam for group in DEFAULT_FAMILIES for fam in group}
@@ -31,7 +32,7 @@ CANON = 64.0
 @dataclass
 class Glyphs:
     """A rendered word: coverage of its ink box, plus where origin and baseline fall in it."""
-    cov: np.ndarray
+    cov: np.ndarray  # uint8: thousands of these are cached
     left: float  # ink left edge minus pen origin, px
     top: float  # baseline minus ink top, px
 
@@ -41,7 +42,7 @@ def _pil_font(path: str, index: int, size: float) -> ImageFont.FreeTypeFont:
     return ImageFont.truetype(path, size=size, index=index, layout_engine=ImageFont.Layout.BASIC)
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=16384)
 def _glyph(face: FontFace, ch: str) -> tuple[np.ndarray | None, int, int, float]:
     """(coverage, left, top relative to the pen/baseline, advance) of one character at CANON px."""
     font = _pil_font(face.path, face.index, CANON)
@@ -51,10 +52,10 @@ def _glyph(face: FontFace, ch: str) -> tuple[np.ndarray | None, int, int, float]
         return None, 0, 0, adv
     img = Image.new("L", (x1 - x0, y1 - y0), 0)
     ImageDraw.Draw(img).text((-x0, -y0), ch, font=font, fill=255, anchor="ls")
-    return np.asarray(img, np.float32) / 255.0, x0, y0, adv
+    return np.asarray(img), x0, y0, adv
 
 
-@functools.lru_cache(maxsize=65536)
+@functools.lru_cache(maxsize=8192)
 def canon(face: FontFace, text: str) -> Glyphs | None:
     """The word at CANON px, composed from cached glyphs; other sizes are derived by scaling."""
     parts, pen = [], 0.0
@@ -69,12 +70,12 @@ def canon(face: FontFace, text: str) -> Glyphs | None:
     top = min(y for _, _, y in parts)
     w = max(x + c.shape[1] for c, x, _ in parts) - left
     h = max(y + c.shape[0] for c, _, y in parts) - top
-    img = np.zeros((h, w), np.float32)
+    img = np.zeros((h, w), np.uint8)
     for c, x, y in parts:
         sl = img[y - top:y - top + c.shape[0], x - left:x - left + c.shape[1]]
         np.maximum(sl, c, out=sl)
     # 50% coverage, the same criterion used on the scan side
-    rows, cols = np.nonzero(img.max(axis=1) > 0.5)[0], np.nonzero(img.max(axis=0) > 0.5)[0]
+    rows, cols = np.nonzero(img.max(axis=1) > 127)[0], np.nonzero(img.max(axis=0) > 127)[0]
     if not len(rows):
         return None
     r0, r1, c0, c1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
@@ -141,7 +142,8 @@ def measure(word: Word, dark: np.ndarray, ink: np.ndarray, line_box) -> Sample |
 def distance(s: Sample, g: Glyphs) -> float:
     """Soft Jaccard distance between scanned and rendered ink, after stretching to the same box."""
     a = s.cmp
-    b = cv2.GaussianBlur(cv2.resize(g.cov, (a.shape[1], a.shape[0]), interpolation=cv2.INTER_AREA), (3, 3), 0.6)
+    cov = g.cov.astype(np.float32) / 255
+    b = cv2.GaussianBlur(cv2.resize(cov, (a.shape[1], a.shape[0]), interpolation=cv2.INTER_AREA), (3, 3), 0.6)
     union = np.maximum(a, b).sum()
     return float(np.abs(a - b).sum() / union) if union > 0 else 1.0
 
@@ -262,7 +264,7 @@ def assign(paragraphs: list[Paragraph], samples: dict[int, Sample], catalog: Fon
                     sc = {f: r[0] for f in _faces(catalog, family) if (r := score(s, f, ln.size_px))}
                     per_word[id(w)] = sc
                     if sc and s.good:
-                        best = min(sc, key=sc.get)
+                        best = min(sc, key=lambda f: sc[f] + SLANT_MARGIN * f.italic)
                         votes[best] = votes.get(best, 0) + len(w.text)
         base = max(votes, key=votes.get) if votes else catalog.face(family, False, False)
         misfit = statistics.median([sc[base] for sc in per_word.values() if base in sc] or [0.0])
@@ -343,8 +345,10 @@ def _paragraph_family(ps: list[Sample], catalog: FontCatalog, ranking: list[str]
         fits = {fam: family_score(good, catalog, fam) for fam in ranking}
         best = min(fits, key=fits.get)
         return best if fits[best] < fits[ranking[0]] - LONE_MARGIN else ranking[0]
-    # small bias towards the page's dominant families, so short paragraphs don't drift
-    return min(ranking, key=lambda fam: family_score(good, catalog, fam) + 0.004 * ranking.index(fam))
+    # bias towards the page's dominant families, so short paragraphs don't drift
+    drift = 3 * LONE_MARGIN / len(good)
+    return min(ranking, key=lambda fam: family_score(good, catalog, fam) + 0.004 * ranking.index(fam)
+               + drift * (fam != ranking[0]))
 
 
 def _centres(w: Word) -> list[tuple[float, float]]:

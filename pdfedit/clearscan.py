@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import itertools
+import multiprocessing
 import os
 import re
 import statistics
 import tempfile
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
@@ -228,7 +230,7 @@ class _Recognized:
 _LETTERS = re.compile(r"[^\W\d_]")
 
 
-def _recognize(rgb: np.ndarray, dpi: float, opts: Options, single_thread: bool, final: bool,
+def _recognize(rgb: np.ndarray, dpi: float, opts: Options, final: bool,
                zone: _Zone | None = None) -> _Recognized | None:
     """None when the text reads badly, unless this is the final attempt."""
     gray = imaging.to_gray(rgb)
@@ -238,7 +240,7 @@ def _recognize(rgb: np.ndarray, dpi: float, opts: Options, single_thread: bool, 
         if abs(angle) >= 0.05:
             rgb = imaging.rotate(rgb, -angle, paper, zone.pivot if zone else None)
             zone = zone and zone.rotated(-angle)
-    wb = np.clip(rgb.astype(np.float32) * (255.0 / np.maximum(np.array(paper, np.float32), 1)), 0, 255).astype(np.uint8)
+    wb = imaging.white_balance(rgb, paper)
     gray = imaging.to_gray(wb)
     norm = imaging.normalize(gray, imaging.background(gray, dpi))
     ink = imaging.binarize(norm)
@@ -249,10 +251,11 @@ def _recognize(rgb: np.ndarray, dpi: float, opts: Options, single_thread: bool, 
     ocr_input[rule_mask & ~crossing] = 255  # underlines and table borders confuse the recognizer
     if zone and zone.keep:
         ocr_input[~zone.near(dpi)] = 255
-    paragraphs = ocr.recognize(ocr_input, opts.lang, dpi, single_thread)
-    if not final and _looks_unreadable(paragraphs):
+    paragraphs = ocr.recognize(ocr_input, opts.lang, dpi)
+    nearly_blank = ink.sum() < 0.03 * dpi ** 2  # less than a few words: no orientation reads better
+    if not final and not nearly_blank and _looks_unreadable(paragraphs):
         return None
-    ocr.refine(paragraphs, ocr_input, opts.lang, dpi, single_thread)
+    ocr.refine(paragraphs, ocr_input, opts.lang, dpi)
     ocr.fix_bars(paragraphs)
     paragraphs = layout.rebuild(paragraphs, rules)
     excluded, ordered, own, original = [], paragraphs, None, None
@@ -278,14 +281,14 @@ def _wordy(w: Word) -> bool:
     return len(_LETTERS.findall(w.text)) >= 3 and w.box[2] - w.box[0] >= w.box[3] - w.box[1]
 
 
-def _turns(rgb: np.ndarray, dpi: float, opts: Options, single_thread: bool) -> int:
+def _turns(rgb: np.ndarray, dpi: float, opts: Options) -> int:
     """Clockwise quarter-turns that make the page upright: Tesseract's own guess is often wrong on forms and cards."""
     gray = imaging.to_gray(rgb)
     norm = imaging.normalize(gray, imaging.background(gray, dpi))
     small = cv2.resize(norm, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
 
     def score(turns: int) -> float:
-        read = ocr.recognize(np.ascontiguousarray(np.rot90(small, k=-turns)), opts.lang, dpi / 2, single_thread)
+        read = ocr.recognize(np.ascontiguousarray(np.rot90(small, k=-turns)), opts.lang, dpi / 2)
         return sum(len(w.text) * w.conf / 100 for p in read for ln in p.lines for w in ln.words if _wordy(w))
 
     scores = [score(t) for t in range(4)]
@@ -293,18 +296,18 @@ def _turns(rgb: np.ndarray, dpi: float, opts: Options, single_thread: bool) -> i
     return best if scores[best] > max(40, 1.5 * scores[0]) else 0
 
 
-def analyze(rgb: np.ndarray, dpi: float, opts: Options, single_thread: bool = True,
+def analyze(rgb: np.ndarray, dpi: float, opts: Options,
             zone: _Zone | None = None) -> tuple[PageLayout, int]:
     """Returns the layout and the clockwise quarter-turns applied to make the page upright."""
     turns = 0
-    rec = _recognize(rgb, dpi, opts, single_thread, final=not opts.rotate, zone=zone)
+    rec = _recognize(rgb, dpi, opts, final=not opts.rotate, zone=zone)
     # trying every orientation costs more than the OCR itself: only when the text reads badly
     if rec is None:
-        turns = _turns(rgb, dpi, opts, single_thread)
+        turns = _turns(rgb, dpi, opts)
         if turns:
             rgb = np.ascontiguousarray(np.rot90(rgb, k=-turns))
             zone = zone and zone.turned(turns)
-        rec = _recognize(rgb, dpi, opts, single_thread, final=True, zone=zone)
+        rec = _recognize(rgb, dpi, opts, final=True, zone=zone)
     return _build(rec, dpi, opts), turns
 
 
@@ -523,18 +526,68 @@ def _work(args) -> tuple[int, PageLayout | None, int, float, float]:
         w, h = page.rect.width, page.rect.height
         if areas is not None:
             zone = _Zone.create(page, areas, rest == "keep", rgb.shape[:2])
-    layout, turns = analyze(rgb, dpi, opts, single_thread, zone)
+    layout, turns = analyze(rgb, dpi, opts, zone)
     if turns % 2:
         w, h = h, w
     return pno, layout, turns, w, h
 
 
+class Cancelled(Exception):
+    pass
+
+
+PAGE_MEMORY = 1100  # MB a worker takes at its peak, with its Tesseract
+
+
+def _default_jobs(tasks: int) -> int:
+    jobs = min(tasks, os.cpu_count() or 2)
+    try:
+        with open("/proc/meminfo") as fh:
+            free = next(int(line.split()[1]) // 1024 for line in fh if line.startswith("MemAvailable"))
+        jobs = min(jobs, free // PAGE_MEMORY)
+    except (OSError, StopIteration):
+        pass  # not Linux
+    return max(1, jobs)
+
+
+def _expendable() -> None:
+    """If memory runs out, the system should stop this worker rather than the user's programs."""
+    try:
+        with open("/proc/self/oom_score_adj", "w") as fh:
+            fh.write("900")
+    except OSError:
+        pass
+
+
+def _parallel(tasks: list[tuple], jobs: int, cancelled: Callable[[], bool]):
+    # a fork of the editor, which has other threads running, can deadlock
+    start = "forkserver" if "forkserver" in multiprocessing.get_all_start_methods() else "spawn"
+    pool = ProcessPoolExecutor(jobs, multiprocessing.get_context(start), _expendable)
+    try:
+        pending = {pool.submit(_work, t) for t in tasks}
+        while pending:
+            done, pending = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
+            if cancelled():
+                raise Cancelled
+            for f in done:
+                yield f.result()
+    except BrokenProcessPool as e:
+        raise RuntimeError("a page worker was stopped, probably because memory ran out: "
+                           "close other programs or convert fewer pages at a time") from e
+    finally:
+        if pending:
+            for p in list((pool._processes or {}).values()):
+                p.terminate()
+        pool.shutdown(cancel_futures=True)
+
+
 def convert(src: Path, dst: Path, opts: Options, pages: list[int] | None = None,
             progress: Callable[[int, int], None] | None = None, areas: list[PageAreas] | None = None,
-            rest: str = "keep") -> dict:
+            rest: str = "keep", cancelled: Callable[[], bool] | None = None) -> dict:
     """`areas` limits ClearScan to parts of the pages; `rest` is what happens to the others.
 
     keep: they stay exactly as they are | ocr: classic OCR, invisible text on the cleaned scan.
+    `cancelled` is polled; once true, the workers are stopped and Cancelled is raised.
     """
     ocr.check_tesseract(opts.lang)
     catalog = FontCatalog.system()
@@ -542,14 +595,15 @@ def convert(src: Path, dst: Path, opts: Options, pages: list[int] | None = None,
     if src.suffix.lower() != ".pdf":
         src = tmp = _image_to_pdf(src)
     try:
-        return _convert(src, dst, opts, catalog, pages, progress, areas, rest)
+        return _convert(src, dst, opts, catalog, pages, progress, areas, rest, cancelled)
     finally:
         if tmp:
             tmp.unlink(missing_ok=True)
 
 
 def _convert(src: Path, dst: Path, opts: Options, catalog: FontCatalog, pages: list[int] | None,
-             progress: Callable[[int, int], None] | None, areas: list[PageAreas] | None, rest: str) -> dict:
+             progress: Callable[[int, int], None] | None, areas: list[PageAreas] | None, rest: str,
+             cancelled: Callable[[], bool] | None) -> dict:
     doc = pymupdf.open(src)
     pages = pages if pages is not None else list(range(len(doc)))
     results: dict[int, tuple] = {}
@@ -562,24 +616,16 @@ def _convert(src: Path, dst: Path, opts: Options, catalog: FontCatalog, pages: l
             elif False in states:
                 partial[p] = areas[p]
     tasks = [(str(src), p, opts, True, partial.get(p), rest) for p in pages if p not in results]
-    jobs = opts.jobs or max(1, min(len(tasks), (os.cpu_count() or 2)))
-    done = len(results)
-    if progress and done:
-        progress(done, len(pages))
-    if jobs == 1:
-        it = map(_work, [(*t[:3], False, *t[4:]) for t in tasks])
-        for r in it:
-            results[r[0]] = r
-            done += 1
-            if progress:
-                progress(done, len(pages))
-    else:
-        with ProcessPoolExecutor(max_workers=jobs) as pool:
-            for r in pool.map(_work, tasks):
-                results[r[0]] = r
-                done += 1
-                if progress:
-                    progress(done, len(pages))
+    jobs = opts.jobs or _default_jobs(len(tasks))
+    if progress and results:
+        progress(len(results), len(pages))
+    # what can be cancelled has to run in processes that can be stopped
+    found = map(_work, [(*t[:3], False, *t[4:]) for t in tasks]) if jobs == 1 and cancelled is None \
+        else _parallel(tasks, jobs, cancelled or (lambda: False))
+    for r in found:
+        results[r[0]] = r
+        if progress:
+            progress(len(results), len(pages))
 
     recreated = recreate.recreate([r[1] for _, r in sorted(results.items()) if r[1] is not None])
     builder = PdfBuilder(catalog, opts.lang)

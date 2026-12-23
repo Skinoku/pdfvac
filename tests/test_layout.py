@@ -51,3 +51,18 @@ def test_skewed_line_across_two_columns_stays_one_row():
              Word("anni,", (980, 645, 1067, 682), 92), Word("the", (1456, 631, 1513, 664), 92),
              Word("shapes", (1686, 631, 1809, 673), 92), Word("and", (1822, 631, 1888, 664), 92)]
     assert len(split_rows(Line(words, (654, 631, 1888, 684)))) == 1
+
+
+def test_only_staggered_cells_of_a_table_row_are_split():
+    ln = _line([("16-feb-18", 0, 100), ("ROSSI", 200, 100), ("14:50", 400, 100), ("75", 600, 40)], 0)
+    assert len(split_line(ln)) == 1
+    for w in ln.words[2:]:
+        w.box = (w.box[0], 18, w.box[2], 48)
+    assert [[w.text for w in p.words] for p in split_line(ln)] == [["16-feb-18", "ROSSI"], ["14:50", "75"]]
+
+
+def test_rows_of_a_cell_are_not_joined_by_the_cell_beside_it():
+    words = [Word("30", (0, 20, 40, 50), 95), Word("Functional", (300, 0, 480, 30), 95), Word("C.S.", (350, 40, 420, 70), 95)]
+    pars = rebuild([Paragraph([Line(words, (0, 0, 480, 70), baseline=30)], (0, 0, 480, 70))], [])
+    lines = [[w.text for w in ln.words] for p in pars for ln in p.lines]
+    assert sorted(lines) == [["30"], ["C.S."], ["Functional"]]

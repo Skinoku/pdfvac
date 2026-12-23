@@ -46,7 +46,7 @@ def test_many_doubtful_words_are_split_over_several_sheets(monkeypatch):
         return []
 
     monkeypatch.setattr(ocr, "recognize", fake)
-    ocr._reread([(0, 0, 50, 200)] * 300, np.zeros((300, 100), np.uint8), "eng", 300, True)
+    ocr._reread([(0, 0, 50, 200)] * 300, np.zeros((300, 100), np.uint8), "eng", 300)
     assert len(heights) > 1 and max(heights) <= ocr.MAX_SHEET
 
 

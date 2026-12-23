@@ -59,7 +59,7 @@ def test_unusual_fonts_render_from_the_pdf(kind, tmp_path):
         face = next((f for f in faces if "CJK" in f.family and f.path.endswith((".ttc", ".otf")) and f.bold), None)
     if face is None:
         pytest.skip(f"no {kind} font installed")
-    got, want = _rendered(face, tmp_path), canon(face, "Prova123").cov
+    got, want = _rendered(face, tmp_path), canon(face, "Prova123").cov.astype(np.float32) / 255
     assert got.shape[1] == pytest.approx(want.shape[1], rel=0.05)
     want = cv2.resize(want, got.shape[::-1], interpolation=cv2.INTER_AREA)
     assert np.minimum(got, want).sum() / np.maximum(got, want).sum() > 0.5

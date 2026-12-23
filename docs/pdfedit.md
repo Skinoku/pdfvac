@@ -14,7 +14,7 @@ python -m pdfedit clearscan scan.pdf --background keep   # keep paper texture
 | Option | Meaning |
 |---|---|
 | `-l, --lang` | Tesseract languages (default `ita+eng`) |
-| `-j, --jobs` | pages processed in parallel (default: all cores) |
+| `-j, --jobs` | pages processed in parallel (default: one per core, fewer when free memory is short) |
 | `--pages` | page selection, e.g. `1-3,7` |
 | `--background` | `auto` (default): plain paper is dropped, textured/coloured paper is kept as a low-resolution image; `keep`; `none` |
 | `--handwriting` | `image` (default): words no font matches, such as handwriting, stay as the scanned image with invisible text on top; `text`: they are OCR'd into real text too |
@@ -124,7 +124,8 @@ it from the file manager onto the window.
 - **Undo/Redo** works on whole operations: page snapshots, not the MuPDF journal.
   Inside an open text block it first undoes the typing.
 - **Make Scan Editable** (`Ctrl+Shift+R`) runs ClearScan on the open
-  document in the background and opens the result as an unsaved document.
+  document in the background and opens the result as an unsaved document. It can
+  be cancelled at any time.
   The arrow next to the toolbar button (or Tools ▸ Handwriting) chooses
   whether handwriting is kept as image or converted to text. Words kept as
   image are not part of the editable text, so editing the text around them
@@ -161,12 +162,13 @@ undone; Esc stops the current drag.
 Words are never cut: each goes, whole, to the area holding its centre. What
 happens outside ClearScan is chosen in the dialog:
 
-- **Leave untouched**: the original page content stays, clipped to the excluded
-  areas, with its images as they were in the file and its text. Only the words
-  of an old OCR layer inside the converted areas are removed. Pages without
-  included areas are copied. Since the source image is kept whole, the file does
-  not shrink, and what the converted areas replaced is hidden, not erased: do
-  not use this to redact.
+- **Leave untouched**: the original page content stays in the excluded areas
+  only. The converted areas are erased from the page's images, so moving the
+  original image leaves nothing of them behind, and so are the words of an old
+  OCR layer. A JPEG that is partly erased is recompressed at high quality; images
+  outside the converted areas are not touched. Pages without included areas are
+  copied. Vector drawings, and images placed several times or nested in other
+  objects, are clipped, not erased: do not use this to redact.
 - **Classic OCR + optimization**: the scanned text is kept as an image in 16
   shades with invisible text on top. Paper, ink and straightening come from the
   same pass as the converted areas, so the two match.

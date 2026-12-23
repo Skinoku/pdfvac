@@ -35,11 +35,10 @@ def check_tesseract(lang: str) -> None:
 MAX_SHEET = 30000  # px; Tesseract refuses images over 32767
 
 
-def _run(gray: np.ndarray, args: list[str], single_thread: bool) -> str:
+def _run(gray: np.ndarray, args: list[str]) -> str:
     ok, png = cv2.imencode(".png", gray)
-    env = dict(os.environ)
-    if single_thread:
-        env["OMP_THREAD_LIMIT"] = "1"  # pages already run in parallel
+    # more threads gain a tenth of the time for twice the work, and stall for minutes on a busy machine
+    env = {**os.environ, "OMP_THREAD_LIMIT": "1"}
     proc = subprocess.run(["tesseract", "stdin", "stdout", *args], input=png.tobytes(),
                           capture_output=True, env=env)
     if proc.returncode != 0:
@@ -47,8 +46,8 @@ def _run(gray: np.ndarray, args: list[str], single_thread: bool) -> str:
     return proc.stdout.decode("utf-8")
 
 
-def recognize(gray: np.ndarray, lang: str, dpi: float, single_thread: bool = True, psm: str = "3") -> list[Paragraph]:
-    hocr = _run(gray, ["-l", lang, "--dpi", str(int(round(dpi))), "--psm", psm, "hocr"], single_thread)
+def recognize(gray: np.ndarray, lang: str, dpi: float, psm: str = "3") -> list[Paragraph]:
+    hocr = _run(gray, ["-l", lang, "--dpi", str(int(round(dpi))), "--psm", psm, "hocr"])
     return parse_hocr(hocr)
 
 
@@ -113,13 +112,12 @@ def _lone(w: Word) -> bool:
     return len(w.text) <= 2 and w.conf < 90 and any(c.isalnum() for c in w.text)
 
 
-def _reread(boxes: list[tuple[int, int, int, int]], gray: np.ndarray, lang: str, dpi: float,
-            single_thread: bool) -> list[Word]:
+def _reread(boxes: list[tuple[int, int, int, int]], gray: np.ndarray, lang: str, dpi: float) -> list[Word]:
     gap = int(dpi / 3)
     offsets, y, width = [], gap, 0
     for i, (x0, y0, x1, y1) in enumerate(boxes):
         if offsets and y + (y1 - y0) + gap > MAX_SHEET:
-            rest = _reread(boxes[i:], gray, lang, dpi, single_thread)
+            rest = _reread(boxes[i:], gray, lang, dpi)
             break
         offsets.append((x0, y0, y, y + (y1 - y0)))
         y += (y1 - y0) + gap
@@ -130,7 +128,7 @@ def _reread(boxes: list[tuple[int, int, int, int]], gray: np.ndarray, lang: str,
     for (x0, y0, x1, y1), (_, _, sy, ey) in zip(boxes, offsets):
         sheet[sy:ey, gap:gap + x1 - x0] = gray[y0:y1, x0:x1]
     found = []
-    for w in (w for p in recognize(sheet, lang, dpi, single_thread, psm="6") for ln in p.lines for w in ln.words):
+    for w in (w for p in recognize(sheet, lang, dpi, psm="6") for ln in p.lines for w in ln.words):
         cy = (w.box[1] + w.box[3]) / 2
         if hit := next((o for o in offsets if o[2] <= cy < o[3]), None):
             dx, dy = hit[0] - gap, hit[1] - hit[2]
@@ -140,7 +138,7 @@ def _reread(boxes: list[tuple[int, int, int, int]], gray: np.ndarray, lang: str,
 
 
 def refine(paragraphs: list[Paragraph], gray: np.ndarray, lang: str, dpi: float,
-           single_thread: bool = True, min_conf: float = 50.0) -> None:
+           min_conf: float = 50.0) -> None:
     """Re-reads doubtful words in isolation, which fixes most line-finding glitches.
 
     All regions go on one sheet, separated by blank bands, so it costs a single OCR call
@@ -157,7 +155,7 @@ def refine(paragraphs: list[Paragraph], gray: np.ndarray, lang: str, dpi: float,
     pad = int(dpi / 30)
     boxes = [(max(0, w.box[0] - pad), max(0, w.box[1] - pad),
               min(gray.shape[1], w.box[2] + pad), min(gray.shape[0], w.box[3] + pad)) for _, w in bad]
-    found = _reread(boxes, gray, lang, dpi, single_thread)
+    found = _reread(boxes, gray, lang, dpi)
 
     bad_ids = {id(w) for _, w in bad}
     good_boxes = [(w.box, ln) for p in paragraphs for ln in p.lines for w in ln.words if id(w) not in bad_ids]

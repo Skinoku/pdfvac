@@ -134,12 +134,18 @@ def _centroid(a: np.ndarray) -> tuple[float, float]:
     return m["m10"] / m["m00"], m["m01"] / m["m00"]
 
 
-def _center(a: np.ndarray, scale: float, cy: float, aspect: float = 1.0) -> np.ndarray:
-    """Scales about the ink centroid and puts it at the centre column, cy above the baseline."""
+_CANVAS = (slice(0, HEIGHT), slice(0, WIDTH))
+
+
+def _center(a: np.ndarray, scale: float, cy: float, aspect: float = 1.0,
+            window: tuple[slice, slice] = _CANVAS) -> np.ndarray:
+    """Scales about the ink centroid and puts it at the centre column, cy above the baseline; only draws the window."""
     x, y = _centroid(a)
     sx = scale * aspect
-    m = np.array([[sx, 0, WIDTH / 2 - sx * x], [0, scale, ASCENT - cy - scale * y]], np.float32)
-    return cv2.warpAffine(a, m, (WIDTH, HEIGHT), flags=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA)
+    rows, cols = window
+    m = np.array([[sx, 0, WIDTH / 2 - sx * x - cols.start], [0, scale, ASCENT - cy - scale * y - rows.start]], np.float32)
+    size = cols.stop - cols.start, rows.stop - rows.start
+    return cv2.warpAffine(a, m, size, flags=cv2.INTER_LINEAR)
 
 
 def collect(lines: list[tuple[Line, list[Word]]], dark: np.ndarray) -> GlyphSet:
@@ -165,7 +171,7 @@ def collect(lines: list[tuple[Line, list[Word]]], dark: np.ndarray) -> GlyphSet:
         cy = statistics.median(c for _, _, c, _ in items)
         half = min(WIDTH // 2, int(max(crop.shape[1] * k for crop, k, _, _ in items)) + 4)
         cols = slice(WIDTH // 2 - half, WIDTH // 2 + half)
-        stack = np.stack([_center(crop, k, cy)[:, cols] for crop, k, _, _ in items])
+        stack = np.stack([_center(crop, k, cy, window=(slice(0, HEIGHT), cols)) for crop, k, _, _ in items])
         if len(stack) > 2:
             med = np.median(stack, axis=0)
             err = np.abs(stack - med).sum(axis=(1, 2)) / max(1.0, float(med.sum()))
@@ -193,7 +199,7 @@ def _outline(mask: np.ndarray) -> np.ndarray:
 def _rendered(face: FontFace, ch: str) -> tuple[np.ndarray, int] | None:
     """(padded coverage, ink height) at CANON px."""
     cov = _glyph(face, ch)[0]
-    return None if cov is None else (cv2.copyMakeBorder(cov, 2, 2, 2, 2, cv2.BORDER_CONSTANT), cov.shape[0])
+    return None if cov is None else (cv2.copyMakeBorder(cov.astype(np.float32) / 255, 2, 2, 2, 2, cv2.BORDER_CONSTANT), cov.shape[0])
 
 
 BLURS = (0.0, 1.5, 2.5, 3.5, 5.0)  # px at EM
@@ -413,7 +419,7 @@ def _overlay(sh: Shape, cov: np.ndarray, k: float, aspect: float = 1.0) -> tuple
     top, bottom = min(y0, y - cov.shape[0] * k / 2) - pad, max(y1, y + cov.shape[0] * k / 2) + pad
     window = (slice(max(0, int(top)), min(HEIGHT, int(bottom) + 1)),
               slice(max(0, int(WIDTH / 2 - half)), min(WIDTH, int(WIDTH / 2 + half) + 1)))
-    return _center(cov, k, ASCENT - y, aspect)[window], window
+    return _center(cov, k, ASCENT - y, aspect, window), window
 
 
 def _compare(refs: list, blur: float) -> tuple[float, float]:

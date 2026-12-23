@@ -12,26 +12,31 @@ from .model import Box, Figure
 
 def fill_holes(rgb: np.ndarray, mask: np.ndarray, dpi: float) -> np.ndarray:
     """Paints masked pixels with the surrounding colours (normalized convolution, coarse to fine)."""
-    filled = rgb.astype(np.float32)
+    filled = rgb.copy()
     todo = mask.copy()
     h, w = mask.shape
     keep = (~mask).astype(np.float32)
-    known = filled * keep[..., None]
     for sigma, f in ((4, 1), (12, 4), (40, 8)):  # wide blurs lose nothing at low resolution
         sigma *= dpi / 300
         size = (max(1, w // f), max(1, h // f))
-        k, a = (cv2.GaussianBlur(cv2.resize(m, size, interpolation=cv2.INTER_AREA) if f > 1 else m, (0, 0), sigma / f)
-                for m in (keep, known))
-        if f > 1:
-            k, a = (cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR) for m in (k, a))
+
+        def blurred(m: np.ndarray) -> np.ndarray:
+            if f == 1:
+                return cv2.GaussianBlur(m, (0, 0), sigma)
+            small = cv2.GaussianBlur(cv2.resize(m, size, interpolation=cv2.INTER_AREA), (0, 0), sigma / f)
+            return cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+
+        k = blurred(keep)
         ok = todo & (k > 0.05)
-        filled[ok] = a[ok] / k[ok][:, None]
+        weight = k[ok]
+        for c in range(3):  # one at a time: three float pages are a lot of memory
+            filled[:, :, c][ok] = np.clip(blurred(rgb[:, :, c] * keep)[ok] / weight, 0, 255)
         todo &= ~ok
         if not todo.any():
             break
     if todo.any():
         filled[todo] = 255
-    return np.clip(filled, 0, 255).astype(np.uint8)
+    return filled
 
 
 def tints(clean: np.ndarray, dpi: float, threshold: int = 14) -> np.ndarray:

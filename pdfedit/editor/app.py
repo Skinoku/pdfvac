@@ -1,6 +1,7 @@
 """Main window of the PDF editor."""
 from __future__ import annotations
 
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -31,13 +32,17 @@ class _ClearScanJob(QObject):
         super().__init__()
         self.src, self.dst, self.lang, self.handwriting = src, dst, lang, handwriting
         self.areas, self.rest = areas, rest
+        self.cancelled = False
 
     def run(self) -> None:
-        from ..clearscan import Options, convert
+        from ..clearscan import Cancelled, Options, convert
         try:
             stats = convert(self.src, self.dst, Options(lang=self.lang, handwriting=self.handwriting),
-                            progress=self.progress.emit, areas=self.areas, rest=self.rest)
+                            progress=self.progress.emit, areas=self.areas, rest=self.rest,
+                            cancelled=lambda: self.cancelled)
             self.finished.emit(stats, None)
+        except Cancelled:
+            self.finished.emit(None, None)
         except Exception as e:  # noqa: BLE001 - reported in the UI
             self.finished.emit(None, e)
 
@@ -394,6 +399,10 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         if self._confirm_discard():
+            if self._job:
+                self._cancel_clearscan()
+                self._thread.quit()
+                self._thread.wait()
             event.accept()
         else:
             event.ignore()
@@ -477,28 +486,44 @@ class MainWindow(QMainWindow):
         tmpdir = Path(tempfile.mkdtemp(prefix="pdfedit-"))
         src, dst = tmpdir / "source.pdf", tmpdir / "editable.pdf"
         src.write_bytes(self.doc.doc.tobytes(garbage=1))
-        self._progress = QProgressDialog(tr("clearscan_running"), None, 0, self.doc.page_count, self)
+        self._progress = QProgressDialog(tr("clearscan_running"), tr("cancel"), 0, self.doc.page_count, self)
         self._progress.setWindowModality(Qt.WindowModality.WindowModal)
         self._progress.setMinimumDuration(0)
+        self._progress.setAutoReset(False)  # the document is still to be written after the last page
         handwriting = next(m for m, a in self.handwriting_actions.items() if a.isChecked())
         self._job = _ClearScanJob(src, dst, self._lang, handwriting, areas, self._rest)
         self._thread = QThread(self)
         self._job.moveToThread(self._thread)
         self._thread.started.connect(self._job.run)
-        self._job.progress.connect(lambda done, total: self._progress.setValue(done))
+        self._progress.canceled.connect(self._cancel_clearscan)
+        # a method of this window, not a lambda: that would run in the job's thread and deadlock the UI
+        self._job.progress.connect(self._clearscan_progress)
         self._job.finished.connect(self._clearscan_done)
+        self._progress.setValue(0)
         self._thread.start()
+
+    def _clearscan_progress(self, done: int, total: int) -> None:
+        if self._job and not self._job.cancelled:
+            self._progress.setValue(done)
+
+    def _cancel_clearscan(self) -> None:
+        if self._job:
+            self._job.cancelled = True
 
     def _clearscan_done(self, stats, error) -> None:
         self._thread.quit()
         self._thread.wait()
-        self._progress.close()
         job, self._job = self._job, None
+        self._progress.close()
+        data = job.dst.read_bytes() if stats and not job.cancelled else None
+        shutil.rmtree(job.src.parent, ignore_errors=True)
+        if job.cancelled:
+            return
         if error:
             QMessageBox.critical(self, tr("error_title"), str(error))
             return
-        name = Path(self.doc.name).stem + "_editable.pdf"
-        doc = EditableDocument(job.dst.read_bytes(), name=name)
+        name = Path(self.doc.name).stem.removesuffix("_editable") + "_editable.pdf"
+        doc = EditableDocument(data, name=name)
         doc.modified = True
         self._set_doc(doc)
         self.statusBar().showMessage(tr("clearscan_areas_done" if job.areas else "clearscan_done", **stats), 10000)
