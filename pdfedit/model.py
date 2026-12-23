@@ -87,3 +87,6 @@ class PageLayout:
     background: Figure | None = None
     unknown: list[UnknownFont] = field(default_factory=list)
     paper: RGB = (255, 255, 255)
+    stencils: list[Figure] = field(default_factory=list)  # text kept as scanned, on white: drawn multiplied
+    original: list[tuple[float, float, float, float]] | None = None  # where the source page shows, in its own pixels
+    drift: float = 0.0  # px that straightening moves the converted content at most, next to a source page

@@ -61,9 +61,9 @@ def skew_angle(ink: np.ndarray, max_deg: float = 5.0) -> float:
     return float(best)
 
 
-def rotate(img: np.ndarray, deg: float, fill) -> np.ndarray:
+def rotate(img: np.ndarray, deg: float, fill, center: tuple[float, float] | None = None) -> np.ndarray:
     h, w = img.shape[:2]
-    m = cv2.getRotationMatrix2D((w / 2, h / 2), deg, 1.0)
+    m = cv2.getRotationMatrix2D(center or (w / 2, h / 2), deg, 1.0)
     interp = cv2.INTER_NEAREST if img.dtype == bool else cv2.INTER_CUBIC
     src = img.astype(np.uint8) if img.dtype == bool else img
     out = cv2.warpAffine(src, m, (w, h), flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=fill)

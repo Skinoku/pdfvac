@@ -124,6 +124,8 @@ A PySide6 editor for born-digital PDFs and ClearScan output. Images
   whether handwriting is kept as image or converted to text. Words kept as
   image are not part of the editable text, so editing the text around them
   leaves them in place.
+  The dialog can limit it to parts of the document: *Everything except the
+  areas I draw* or *Only the areas I draw*. See [Areas](#areas).
 - **Classic OCR** and **Optimize PDF** (Tools menu) run `pdfvac.py` with the
   options chosen in a dialog, on the open document (unsaved edits included), a
   file or a folder. Options that exclude each other are radio buttons. PDF/A
@@ -133,6 +135,31 @@ A PySide6 editor for born-digital PDFs and ClearScan output. Images
 
 The UI follows the system language (English or Italian). `PDFEDIT_LANG=en`
 overrides it. Strings live in `pdfedit/editor/locale.yml`.
+
+### Areas
+
+After choosing one of the two area scopes, drag on the pages to draw masks and
+press *Start*. A mask always means the opposite of its page: red excludes, green
+includes. Overlapping masks count as one area. Right-click a mask to delete it,
+or the page to invert it. Masks can be moved, resized, deleted (`Delete`) and
+undone; Esc stops the current drag.
+
+Words are never cut: each goes, whole, to the area holding its centre. What
+happens outside ClearScan is chosen in the dialog:
+
+- **Leave untouched**: the original page content stays, clipped to the excluded
+  areas, with its images as they were in the file and its text. Only the words
+  of an old OCR layer inside the converted areas are removed. Pages without
+  included areas are copied. Since the source image is kept whole, the file does
+  not shrink, and what the converted areas replaced is hidden, not erased: do
+  not use this to redact.
+- **Classic OCR + optimization**: the scanned text is kept as an image in 16
+  shades with invisible text on top. Paper, ink and straightening come from the
+  same pass as the converted areas, so the two match.
+
+Pages, or included areas, that already contain visible text are left as they
+are. On a tilted scan the converted text is straightened and the untouched area
+is not, so lines crossing a mask edge can be off by a few points.
 
 ### Limits
 

@@ -3,14 +3,16 @@ from __future__ import annotations
 
 import io
 import logging
+import re
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import pymupdf
 import uharfbuzz as hb
 from fontTools import subset
 from fontTools.ttLib import TTFont
 
+from .areas import PageAreas, convert, pdf_to_view, text_centre, visible_box
 from .fonts import FontCatalog, FontFace, font_file, hb_font, metrics
 from .model import Figure, Line, PageLayout, Word
 
@@ -209,6 +211,29 @@ def _color(rgb, op: str) -> str:
     return " ".join(_num(c / 255) for c in rgb) + f" {op}"
 
 
+def own_resources(doc: pymupdf.Document, page: pymupdf.Page) -> None:
+    """Gives the page its own /Resources when they are only inherited from the page tree."""
+    if doc.xref_get_key(page.xref, "Resources")[0] != "null":
+        return
+    xref = page.xref
+    while True:
+        kind, parent = doc.xref_get_key(xref, "Parent")
+        if kind != "xref":
+            doc.xref_set_key(page.xref, "Resources", "<< >>")
+            return
+        xref = int(parent.split()[0])
+        kind, val = doc.xref_get_key(xref, "Resources")
+        if kind != "null":
+            doc.xref_set_key(page.xref, "Resources", val)
+            return
+
+
+def resources_dict(doc: pymupdf.Document, page_xref: int) -> tuple[int, str]:
+    """(object holding the page's resources, key prefix inside it)."""
+    kind, val = doc.xref_get_key(page_xref, "Resources")
+    return (int(val.split()[0]), "") if kind == "xref" else (page_xref, "Resources/")
+
+
 @dataclass
 class _Run:
     words: list[tuple[Word, Shaped]]
@@ -216,40 +241,125 @@ class _Run:
     invisible: bool
 
 
+def _entries(names: dict[str, str]) -> str:
+    return " ".join(f"/{n} {v}" for n, v in names.items())
+
+
+def _matrix(m: pymupdf.Matrix) -> str:
+    return " ".join(f"{v:.6f}".rstrip("0").rstrip(".") for v in m)
+
+
+def _surround(doc: pymupdf.Document, page: pymupdf.Page, before: str, after: str) -> None:
+    page.wrap_contents()
+    refs = [_new_stream(doc, "<< >>", before.encode()), *page.get_contents(), _new_stream(doc, "<< >>", after.encode())]
+    doc.xref_set_key(page.xref, "Contents", f"[{' '.join(f'{x} 0 R' for x in refs)}]")
+
+
+def _upright(doc: pymupdf.Document, page: pymupdf.Page, areas: PageAreas) -> PageAreas:
+    """Turns /Rotate into a transformation of the content, so that new text is horizontal in it too."""
+    if not page.rotation or doc.xref_get_key(page.xref, "Annots")[0] != "null":
+        return areas
+    w, h = page.rect.width, page.rect.height
+    m = pdf_to_view(page) * pymupdf.Matrix(1, 0, 0, -1, 0, h)
+    x0, y0, x1, y1 = visible_box(page)
+    _surround(doc, page, f"q {_matrix(m)} cm {_num(x0)} {_num(y0)} {_num(x1 - x0)} {_num(y1 - y0)} re W n", "Q")
+    for key in ("MediaBox", "CropBox"):
+        doc.xref_set_key(page.xref, key, f"[0 0 {_num(w)} {_num(h)}]")
+    for key in ("BleedBox", "TrimBox", "ArtBox", "UserUnit"):
+        doc.xref_set_key(page.xref, key, "null")
+    doc.xref_set_key(page.xref, "Rotate", "0")
+    return replace(areas, masks=tuple(convert(r, m) for r in areas.masks))
+
+
+def _except_inside(layout: PageLayout, px: float, w: float, h: float, m: pymupdf.Matrix) -> str:
+    """Clips to all but the inside of the source's areas: figures only reach as far in as straightening moved them."""
+    margin = layout.drift * px + 1
+    rects = [(0, 0, w, h)]
+    for r in layout.original:
+        x0, y0, x1, y1 = (v * px for v in r)
+        if x1 - x0 > 2 * margin and y1 - y0 > 2 * margin:
+            rects.append((x0 + margin, y0 + margin, x1 - margin, y1 - margin))
+    out = []
+    for r in rects:
+        x0, y0, x1, y1 = convert(r, m)
+        out.append(f"{_num(x0)} {_num(y0)} {_num(x1 - x0)} {_num(y1 - y0)} re")
+    return " ".join(out) + " W* n"
+
+
+def _remove_text(page: pymupdf.Page, areas: PageAreas) -> None:
+    """Drops the page's own words, such as an old OCR layer, from the included areas."""
+    found = False
+    for w in page.get_text("words"):
+        if not areas.included(*text_centre(w[:4], page)):
+            continue
+        r = pymupdf.Rect(w[:4])
+        # a thin band through the word never touches its neighbours
+        dx, dy = (0.02, 0.35) if r.width >= r.height else (0.35, 0.02)
+        dx, dy = dx * r.width, dy * r.height
+        page.add_redact_annot(pymupdf.Rect(r.x0 + dx, r.y0 + dy, r.x1 - dx, r.y1 - dy))
+        found = True
+    if found:
+        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                              text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+
+
+@dataclass
+class _Output:
+    layout: PageLayout | None = None  # None: a page copied as it is
+    shaped: dict[int, Shaped] = field(default_factory=dict)
+    areas: PageAreas | None = None  # set: the layout replaces only these areas of a copied page
+    turns: int = 0  # clockwise quarter-turns between that page and the layout
+
+
 class PdfBuilder:
     def __init__(self, catalog: FontCatalog, lang: str = "eng"):
         self.doc = pymupdf.open()
         self.fonts = FontSet(catalog)
         self.lang = LANGS.get(lang.split("+")[0], "")
-        self._pages: list[tuple[pymupdf.Page, PageLayout, dict[int, Shaped]]] = []
+        self._pages: list[_Output] = []
 
-    def add_page(self, layout: PageLayout, width_pt: float, height_pt: float) -> None:
-        page = self.doc.new_page(width=width_pt, height=height_pt)
+    def _shape_words(self, layout: PageLayout) -> dict[int, Shaped]:
         shaped = {id(w): self.fonts.shape(w.face, w.text)
                   for p in layout.paragraphs for ln in p.lines for w in ln.words if w.face}
         for sh in shaped.values():
             self.fonts.space(sh.face)
-        self._pages.append((page, layout, shaped))
+        return shaped
+
+    def add_page(self, layout: PageLayout, width_pt: float, height_pt: float) -> None:
+        self.doc.new_page(width=width_pt, height=height_pt)
+        self._pages.append(_Output(layout, self._shape_words(layout)))
 
     def copy_page(self, src: pymupdf.Document, pno: int) -> None:
-        self._pages.append((None, None, {}))
+        self._pages.append(_Output())
         self.doc.insert_pdf(src, from_page=pno, to_page=pno)
+
+    def overlay_page(self, src: pymupdf.Document, pno: int, layout: PageLayout, areas: PageAreas, turns: int) -> None:
+        """The source page, with its included areas replaced by the layout."""
+        self.doc.insert_pdf(src, from_page=pno, to_page=pno)
+        self._pages.append(_Output(layout, self._shape_words(layout), areas, turns))
 
     def save(self, path: str) -> None:
         self.fonts.embed(self.doc)
         struct_doc = self.doc.get_new_xref()
         elems: list[int] = []
         nums = []
-        for pno, (page, layout, shaped) in enumerate(self._pages):
-            if page is None:
+        for pno, out in enumerate(self._pages):
+            if out.layout is None:
                 continue
             page = self.doc[pno]
-            content, resources, page_elems = self._page_content(page, layout, shaped, struct_doc)
-            xref = _new_stream(self.doc, "<< >>", content)
-            self.doc.xref_set_key(page.xref, "Contents", f"{xref} 0 R")
-            self.doc.xref_set_key(page.xref, "Resources", resources)
+            if out.areas is not None:
+                parents, page_elems = self._overlay(page, out, struct_doc)
+            else:
+                back, content, resources, page_elems = self._page_content(
+                    page.xref, page.rect.width, page.rect.height, out.layout, out.shaped, struct_doc)
+                xref = _new_stream(self.doc, "<< >>", "\n".join(back + content).encode())
+                self.doc.xref_set_key(page.xref, "Contents", f"{xref} 0 R")
+                self.doc.xref_set_key(page.xref, "Resources",
+                                      "<< " + " ".join(f"/{k} << {_entries(v)} >>" for k, v in resources.items()
+                                                       if v or k in ("Font", "XObject")) + " >>")
+                parents = [f"{e} 0 R" for e in page_elems]
             self.doc.xref_set_key(page.xref, "StructParents", str(len(nums)))
-            nums.append(f"{len(nums)} [{' '.join(f'{e} 0 R' for e in page_elems)}]")
+            nums.append(f"{len(nums)} [{' '.join(parents)}]")
             elems += page_elems
         root = _new_object(self.doc, (
             f"<< /Type /StructTreeRoot /K {struct_doc} 0 R /ParentTree << /Nums [{' '.join(nums)}] >> "
@@ -265,30 +375,85 @@ class PdfBuilder:
             self.doc.xref_set_key(cat, "Lang", f"({self.lang})")
         self.doc.save(path, garbage=4, deflate=True, use_objstms=1)
 
-    def _page_content(self, page, layout: PageLayout, shaped: dict[int, Shaped], struct_doc: int):
-        s = page.rect.width / layout.width  # pt per pixel
-        H = page.rect.height
+    def _overlay(self, page: pymupdf.Page, out: _Output, struct_doc: int) -> tuple[list[str], list[int]]:
+        """Draws the layout on a copied page, whose own content is clipped to the excluded areas."""
+        doc, layout, areas = self.doc, out.layout, _upright(self.doc, page, out.areas)
+        page = doc[page.number]
+        _remove_text(page, areas)
+        to_pdf = ~pdf_to_view(page)
+        w, h = page.rect.width, page.rect.height
+        W, H = (h, w) if out.turns % 2 else (w, h)
+        unturn = [pymupdf.Matrix(1, 1), pymupdf.Matrix(0, -1, 1, 0, 0, h), pymupdf.Matrix(-1, 0, 0, -1, w, h),
+                  pymupdf.Matrix(0, 1, -1, 0, w, 0)][out.turns]
+        place = f"q {_matrix(pymupdf.Matrix(1, 0, 0, -1, 0, H) * unturn * to_pdf)} cm"
+        # marked content of the source keeps its numbers: they must not point at our structure
+        first = max((int(n) for n in re.findall(rb"/MCID\s+(\d+)", page.read_contents())), default=-1) + 1
+
+        names = {face: ef.name for face, ef in self.fonts.fonts.items()}
+        for ef in self.fonts.fonts.values():
+            ef.name = f"CS{ef.xref}"
+        px = w / (layout.height if out.turns % 2 else layout.width)
+        clip = _except_inside(layout, px, w, h, ~unturn * pymupdf.Matrix(1, 0, 0, -1, 0, H))
+        back, content, resources, elems = self._page_content(page.xref, W, H, layout, out.shaped, struct_doc, first,
+                                                             f"CS{page.xref}", clip)
+        for face, ef in self.fonts.fonts.items():
+            ef.name = names[face]
+
+        shown = []
+        for r in layout.original:
+            x0, y0, x1, y1 = convert([v * px for v in r], to_pdf)
+            shown.append(f"{_num(x0)} {_num(y0)} {_num(x1 - x0)} {_num(y1 - y0)} re")
+        before = [place, *back, "Q"] if back else []
+        _surround(doc, page, "\n".join([*before, "q", *shown, "W n"]), "\n".join(["Q", place, *content, "Q"]))
+        own_resources(doc, page)
+        for key, entries in resources.items():
+            res_xref, prefix = resources_dict(doc, page.xref)
+            kind, val = doc.xref_get_key(res_xref, prefix + key)
+            xref, prefix = (int(val.split()[0]), "") if kind == "xref" else (res_xref, f"{prefix}{key}/")
+            for name, value in entries.items():
+                doc.xref_set_key(xref, prefix + name, value)
+        return ["null"] * first + [f"{e} 0 R" for e in elems], elems
+
+    def _page_content(self, page_xref: int, W: float, H: float, layout: PageLayout, shaped: dict[int, Shaped],
+                      struct_doc: int, first_mcid: int = 0, prefix: str = "", figure_clip: str = ""):
+        """(background, content, resources, structure elements) of a layout on a W x H pt page."""
+        s = W / layout.width  # pt per pixel
         out: list[str] = []
-        xobjects: dict[str, int] = {}
+        xobjects: dict[str, str] = {}
+        states: dict[str, str] = {}
         elems: list[int] = []
-        page_ref = f"{page.xref} 0 R"
 
         def struct(tag: str) -> int:
-            mcid = len(elems)
-            elems.append(_new_object(self.doc, f"<< /Type /StructElem /S /{tag} /P {struct_doc} 0 R /Pg {page_ref} /K {mcid} >>"))
+            mcid = first_mcid + len(elems)
+            elems.append(_new_object(self.doc, f"<< /Type /StructElem /S /{tag} /P {struct_doc} 0 R "
+                                               f"/Pg {page_xref} 0 R /K {mcid} >>"))
             return mcid
 
         def image(fig: Figure, name: str) -> str:
+            name = prefix + name
+            space = fig.colorspace if fig.colorspace.startswith("[") else f"/{fig.colorspace}"
             hdr = (f"<< /Type /XObject /Subtype /Image /Width {fig.size[0]} /Height {fig.size[1]} "
-                   f"/ColorSpace /{fig.colorspace} /BitsPerComponent {fig.bpc} >>")
-            xobjects[name] = _new_stream(self.doc, hdr, fig.image, fig.filter)
+                   f"/ColorSpace {space} /BitsPerComponent {fig.bpc} >>")
+            xobjects[name] = f"{_new_stream(self.doc, hdr, fig.image, fig.filter)} 0 R"
             x0, y0, x1, y1 = fig.box
             return f"q {_num((x1 - x0) * s)} 0 0 {_num((y1 - y0) * s)} {_num(x0 * s)} {_num(H - y1 * s)} cm /{name} Do Q"
 
-        if layout.background:
-            out.append("/Artifact BMC " + image(layout.background, "Bg") + " EMC")
+        back = ["/Artifact BMC " + image(layout.background, "Bg") + " EMC"] if layout.background else []
+        multiply = f"/{prefix}Mul gs"
+        # over a source page their white margins must not hide what stays visible of it
+        blended = bool(layout.figures and layout.original is not None)
+        if blended:
+            out.append(f"q {figure_clip} {multiply}")
         for i, fig in enumerate(layout.figures):
             out.append(f"/Figure << /MCID {struct('Figure')} >> BDC " + image(fig, f"Im{i + 1}") + " EMC")
+        if blended:
+            out.append("Q")
+        if blended or layout.stencils:
+            states[f"{prefix}Mul"] = "<< /BM /Multiply >>"
+        if layout.stencils:
+            out.append(f"/Artifact BMC q {multiply}")
+            out += [image(fig, f"St{i + 1}") for i, fig in enumerate(layout.stencils)]
+            out.append("Q EMC")
         if layout.rules:
             out.append("/Artifact BMC q 0 J")
             for r in layout.rules:
@@ -302,10 +467,8 @@ class PdfBuilder:
                 out.append(f"/P << /MCID {struct('P')} >> BDC BT\n" + "\n".join(body) + "\nET EMC")
 
         used = {sh.face for sh in shaped.values()}
-        fonts = " ".join(f"/{ef.name} {ef.xref} 0 R" for face, ef in self.fonts.fonts.items() if face in used)
-        xo = " ".join(f"/{n} {x} 0 R" for n, x in xobjects.items())
-        resources = f"<< /Font << {fonts} >> /XObject << {xo} >> >>"
-        return "\n".join(out).encode(), resources, elems
+        fonts = {ef.name: f"{ef.xref} 0 R" for face, ef in self.fonts.fonts.items() if face in used}
+        return back, out, {"Font": fonts, "XObject": xobjects, "ExtGState": states}, elems
 
     def _line(self, ln: Line, shaped: dict[int, Shaped], s: float, H: float) -> str:
         runs: list[_Run] = []

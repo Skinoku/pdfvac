@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, replace
 import pymupdf
 
 from ..fonts import FontCatalog, FontFace, metrics
-from ..writer import FontSet, Shaped, _color, _merge, _new_stream, _num
+from ..writer import FontSet, Shaped, _color, _merge, _new_stream, _num, own_resources, resources_dict
 
 RGB = tuple[int, int, int]
 BREAK = "\u2028"  # a line end kept from the PDF, until the paragraph is edited
@@ -179,23 +179,6 @@ def unrotated_transform(page: pymupdf.Page) -> pymupdf.Matrix:
     return pymupdf.Matrix(1, 0, 0, -1, -box.x0, box.y1)
 
 
-def _resources_owner(doc: pymupdf.Document, page: pymupdf.Page) -> None:
-    """Gives the page its own /Resources when they are only inherited from the page tree."""
-    if doc.xref_get_key(page.xref, "Resources")[0] != "null":
-        return
-    xref = page.xref
-    while True:
-        kind, parent = doc.xref_get_key(xref, "Parent")
-        if kind != "xref":
-            doc.xref_set_key(page.xref, "Resources", "<< >>")
-            return
-        xref = int(parent.split()[0])
-        kind, val = doc.xref_get_key(xref, "Resources")
-        if kind != "null":
-            doc.xref_set_key(page.xref, "Resources", val)
-            return
-
-
 def write_lines(doc: pymupdf.Document, page: pymupdf.Page, lines: list[PlacedLine], fonts: FontSet) -> None:
     """Appends the lines to the page content, with freshly subset fonts."""
     if not any(ln.segs for ln in lines):
@@ -232,8 +215,7 @@ def write_lines(doc: pymupdf.Document, page: pymupdf.Page, lines: list[PlacedLin
         doc.xref_set_key(page.xref, "Contents", f"[{val} {xref} 0 R]")
     else:
         doc.xref_set_key(page.xref, "Contents", f"{xref} 0 R")
-    _resources_owner(doc, page)
-    from .document import resources_dict
+    own_resources(doc, page)
     res_xref, prefix = resources_dict(doc, page.xref)
     kind, val = doc.xref_get_key(res_xref, prefix + "Font")
     font_xref, font_prefix = (int(val.split()[0]), "") if kind == "xref" else (res_xref, prefix + "Font/")

@@ -13,7 +13,7 @@ import pymupdf
 
 from ..fonts import FontCatalog, FontFace, metrics
 from ..recreate import PREFIX, load_face
-from ..writer import FontSet
+from ..writer import FontSet, resources_dict
 from .typeset import BREAK, Frame, Para, Span, flatten, typeset
 
 _SUBSET = re.compile(r"^[A-Z]{6}\+")
@@ -572,12 +572,6 @@ def _snapshot(doc: pymupdf.Document, pno: int) -> dict[int, tuple[str, bytes | N
         if kind == "xref":
             take(int(val.split()[0]))
     return objs
-
-
-def resources_dict(doc: pymupdf.Document, page_xref: int) -> tuple[int, str]:
-    """(object holding the page's resources, key prefix inside it)."""
-    kind, val = doc.xref_get_key(page_xref, "Resources")
-    return (int(val.split()[0]), "") if kind == "xref" else (page_xref, "Resources/")
 
 
 def _restore(doc: pymupdf.Document, snap: dict[int, tuple[str, bytes | None]]) -> None:

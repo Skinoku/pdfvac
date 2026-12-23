@@ -148,3 +148,16 @@ def background_image(clean: np.ndarray, dpi: float, target_dpi: float = 150, qua
     data = cv2.imencode(".jpg", small[:, :, ::-1], [cv2.IMWRITE_JPEG_QUALITY, quality])[1].tobytes()
     return Figure((0, 0, clean.shape[1], clean.shape[0]), data, "DCTDecode", "DeviceRGB", 8,
                   (small.shape[1], small.shape[0]))
+
+
+def stencil(coverage: np.ndarray, color, box: Box) -> Figure:
+    """Scanned text as 16 shades from white to its colour: far smaller than 8 bits, just as sharp."""
+    level = np.round((1 - coverage) * 15).astype(np.uint8)
+    if level.shape[1] % 2:
+        level = np.pad(level, ((0, 0), (0, 1)), constant_values=15)
+    data = zlib.compress((level[:, ::2] << 4 | level[:, 1::2]).tobytes(), 9)
+    space = "DeviceGray"
+    if any(color):
+        shades = bytes(round(c + (255 - c) * i / 15) for i in range(16) for c in color)
+        space = f"[/Indexed /DeviceRGB 15 <{shades.hex()}>]"
+    return Figure(box, data, "FlateDecode", space, 4, (coverage.shape[1], coverage.shape[0]))

@@ -1,12 +1,13 @@
 """ClearScan: scanned pages -> editable PDF with real text, matched fonts, separate images."""
 from __future__ import annotations
 
+import itertools
 import os
 import re
 import statistics
 import tempfile
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -15,11 +16,13 @@ import numpy as np
 import pymupdf
 
 from . import glyphs, imaging, layout, match, ocr, recreate, regions
-from .fonts import FontCatalog
-from .model import PageLayout, Word
+from .areas import PageAreas, convert as convert_rect, pdf_to_view, text_centre, visible_box
+from .fonts import FontCatalog, advance
+from .model import Line, PageLayout, Paragraph, Rule, Word
 from .writer import PdfBuilder
 
 MIN_DPI, MAX_DPI = 300, 400
+LIGHT, DARK = 0.15, 0.85  # scanned ink taken as white and as solid: gives it the weight of the converted text
 
 
 @dataclass
@@ -56,6 +59,157 @@ def render(page: pymupdf.Page) -> tuple[np.ndarray, int]:
     return np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.w, 3).copy(), dpi
 
 
+def _states_of_text(page: pymupdf.Page, areas: PageAreas) -> set[bool]:
+    """The states of the areas holding visible text."""
+    return {areas.included(*text_centre(s["bbox"], page))
+            for b in page.get_text("dict")["blocks"] for ln in b.get("lines", []) for s in ln["spans"]
+            if s["text"].strip() and s.get("alpha", 255) and s.get("char_flags", 16) & 48}
+
+
+@dataclass
+class _Zone:
+    """The areas of a page that is not converted as a whole, on its raster."""
+    areas: PageAreas  # in pixels of the page as displayed
+    keep: bool  # the excluded part stays as it is in the source; otherwise it gets the classic OCR
+    included: np.ndarray  # follows the raster when that is turned and deskewed
+    page_size: tuple[int, int]  # of the page as displayed, px
+    to_page: np.ndarray = field(default_factory=lambda: np.eye(3))  # raster -> page as displayed
+
+    @classmethod
+    def create(cls, page: pymupdf.Page, areas: PageAreas, keep: bool, shape: tuple[int, int]) -> _Zone:
+        h, w = shape
+        to_px = pdf_to_view(page) * pymupdf.Matrix(w / page.rect.width, h / page.rect.height)
+        areas = replace(areas, masks=tuple(convert_rect(m, to_px) for m in areas.masks))
+        x, y = np.arange(w)[None, :] + 0.5, np.arange(h)[:, None] + 0.5
+        return cls(areas, keep, np.broadcast_to(areas.included(x, y), shape).copy(), (w, h))
+
+    def turned(self, turns: int) -> _Zone:
+        m, h, w = self.to_page, *self.included.shape
+        for _ in range(turns):
+            m = m @ np.array([[0, 1, 0], [-1, 0, h], [0, 0, 1.0]])
+            h, w = w, h
+        return replace(self, included=np.ascontiguousarray(np.rot90(self.included, k=-turns)), to_page=m)
+
+    @property
+    def pivot(self) -> tuple[float, float] | None:
+        """Deskewing must not move the text away from what stays around it."""
+        if not self.keep or not self.included.any():
+            return None
+        x, y, w, h = cv2.boundingRect(self.included.astype(np.uint8))
+        return x + w / 2, y + h / 2
+
+    @property
+    def drift(self) -> float:
+        """How far deskewing moved the farthest included pixel."""
+        _, _, w, h = cv2.boundingRect(self.included.astype(np.uint8))
+        tilt = np.angle(complex(self.to_page[0, 0], self.to_page[1, 0]) ** 4) / 4  # without the quarter-turns
+        return float(np.hypot(w, h) * abs(np.sin(tilt / 2)))
+
+    def rotated(self, deg: float) -> _Zone:
+        h, w = self.included.shape
+        m = np.vstack([cv2.getRotationMatrix2D(self.pivot or (w / 2, h / 2), deg, 1.0), [0, 0, 1]])
+        return replace(self, included=imaging.rotate(self.included, deg, 0, self.pivot),
+                       to_page=self.to_page @ np.linalg.inv(m))
+
+    def near(self, dpi: float) -> np.ndarray:
+        """The included areas, with room for the words that cross their edges."""
+        kernel = np.ones((int(dpi * 0.5) | 1, int(dpi * 4) | 1), np.uint8)
+        return cv2.dilate(self.included.astype(np.uint8), kernel).astype(bool)
+
+    def split(self, paragraphs: list[Paragraph]) -> tuple[list[Paragraph], list[Paragraph], list[Paragraph]]:
+        """(included, excluded, both in reading order): every word goes, whole, where its centre is."""
+        h, w = self.included.shape
+
+        def state(v: Word) -> bool:
+            return bool(self.included[min(h - 1, (v.box[1] + v.box[3]) // 2), min(w - 1, (v.box[0] + v.box[2]) // 2)])
+
+        sides, ordered = {True: [], False: []}, []
+        for p in paragraphs:
+            parts = []
+            for ln in p.lines:
+                for side, words in itertools.groupby(ln.words, state):
+                    words = list(words)
+                    box = min(v.box[0] for v in words), ln.box[1], max(v.box[2] for v in words), ln.box[3]
+                    parts.append((side, replace(ln, words=words, box=box, split=ln.split or len(words) < len(ln.words),
+                                                baseline=ln.baseline + ln.slope * (box[0] - ln.box[0]))))
+            ordered.append(Paragraph([ln for _, ln in parts], p.box))
+            for side, found in sides.items():
+                if lines := [ln for s, ln in parts if s == side]:
+                    found.append(Paragraph(lines, p.box))
+        return sides[True], sides[False], ordered
+
+    def claim(self, paragraphs: list[Paragraph], excluded: list[Paragraph], dpi: float):
+        """Gives words at the edges, whole, to their own side.
+
+        Returns the pixels that are converted and the rectangles where the source shows through.
+        """
+        pad = max(2, int(dpi / 100))
+        h, w = self.included.shape
+        boxes = {state: [(max(0, v.box[0] - pad), max(0, v.box[1] - pad), min(w, v.box[2] + pad), min(h, v.box[3] + pad))
+                         for p in side for ln in p.lines for v in ln.words]
+                 for state, side in ((True, paragraphs), (False, excluded))}
+        crossing = {state: [b for b in found if (self.included[b[1]:b[3], b[0]:b[2]] != state).any()]
+                    for state, found in boxes.items()}
+        own = self.included.copy()
+        for state, found in crossing.items():
+            rivals = [b for b in boxes[not state] if any(_meet(b, c) for c in found)]
+            for x0, y0, x1, y1 in found:
+                free = np.ones((y1 - y0, x1 - x0), bool)
+                for r in rivals:  # where both sides have a word, the mask decides
+                    free[max(0, r[1] - y0):max(0, r[3] - y0), max(0, r[0] - x0):max(0, r[2] - x0)] = False
+                own[y0:y1, x0:x1][free] = state
+        return own, self._source_rects(crossing, boxes)
+
+    def _source_rects(self, crossing, boxes) -> list[tuple[float, float, float, float]]:
+        def on_page(b):
+            corners = self.to_page @ np.array([[b[0], b[2], b[0], b[2]], [b[1], b[1], b[3], b[3]], [1, 1, 1, 1.0]])
+            return *corners[:2].min(axis=1), *corners[:2].max(axis=1)
+
+        words = {state: [on_page(b) for b in found] for state, found in crossing.items()}
+        rivals = {state: [on_page(b) for b in boxes[not state] if any(_meet(b, c) for c in found)]
+                  for state, found in crossing.items()}
+        edges = [*self.areas.masks, *words[True], *words[False], *rivals[True], *rivals[False]]
+        xs, ys = (np.array(sorted({lo, hi} | {min(max(v, lo), hi) for e in edges for v in (e[i], e[i + 2])}))
+                  for i, lo, hi in ((0, 0.0, self.page_size[0]), (1, 0.0, self.page_size[1])))
+        x, y = ((xs[:-1] + xs[1:]) / 2)[None, :], ((ys[:-1] + ys[1:]) / 2)[:, None]
+        state = np.broadcast_to(self.areas.included(x, y), (len(ys) - 1, len(xs) - 1)).copy()
+        for side in (True, False):
+            mine = PageAreas(False, tuple(words[side])).included(x, y)
+            theirs = PageAreas(False, tuple(rivals[side])).included(x, y)
+            state = np.where(mine & ~theirs, side, state)
+        return _merge_cells(~state, xs, ys)
+
+
+def _meet(a, b) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def _merge_cells(on: np.ndarray, xs, ys) -> list[tuple[float, float, float, float]]:
+    """Few rectangles covering the marked cells of a grid."""
+    out, open_ = [], {}
+    for j, row in enumerate(on):
+        edges = np.flatnonzero(np.diff(np.concatenate([[0], row.astype(np.int8), [0]])))
+        runs = set(zip(edges[::2], edges[1::2]))
+        for run in [r for r in open_ if r not in runs]:
+            out.append((xs[run[0]], ys[open_.pop(run)], xs[run[1]], ys[j]))
+        for run in runs:
+            open_.setdefault(run, j)
+    out += [(xs[a], ys[j], xs[b], ys[-1]) for (a, b), j in open_.items()]
+    return [tuple(float(v) for v in r) for r in out]
+
+
+def _clip_rules(rules: list[Rule], own: np.ndarray) -> list[Rule]:
+    out = []
+    for r in rules:
+        flat = r.y0 == r.y1
+        a, b = (int(r.x0), int(r.x1)) if flat else (int(r.y0), int(r.y1))
+        line = own[min(int(r.y0), own.shape[0] - 1), a:b] if flat else own[a:b, min(int(r.x0), own.shape[1] - 1)]
+        edges = np.flatnonzero(np.diff(np.concatenate([[0], line.astype(np.int8), [0]])))
+        for s, e in zip(edges[::2], edges[1::2]):
+            out.append(replace(r, x0=a + s, x1=a + e) if flat else replace(r, y0=a + s, y1=a + e))
+    return out
+
+
 @dataclass
 class _Recognized:
     wb: np.ndarray  # white-balanced, deskewed page
@@ -64,19 +218,26 @@ class _Recognized:
     rules: list
     rule_mask: np.ndarray
     paragraphs: list
+    ordered: list  # with the excluded ones
+    excluded: list  # paragraphs that are not converted
+    own: np.ndarray | None = None  # pixels to convert, when the source stays around them
+    original: list | None = None
+    drift: float = 0.0
 
 
 _LETTERS = re.compile(r"[^\W\d_]")
 
 
-def _recognize(rgb: np.ndarray, dpi: float, opts: Options, single_thread: bool, final: bool) -> _Recognized | None:
+def _recognize(rgb: np.ndarray, dpi: float, opts: Options, single_thread: bool, final: bool,
+               zone: _Zone | None = None) -> _Recognized | None:
     """None when the text reads badly, unless this is the final attempt."""
     gray = imaging.to_gray(rgb)
     paper = imaging.paper_color(rgb, gray)
     if opts.deskew:
         angle = imaging.skew_angle(imaging.binarize(imaging.normalize(gray, imaging.background(gray, dpi))))
         if abs(angle) >= 0.05:
-            rgb = imaging.rotate(rgb, -angle, paper)
+            rgb = imaging.rotate(rgb, -angle, paper, zone.pivot if zone else None)
+            zone = zone and zone.rotated(-angle)
     wb = np.clip(rgb.astype(np.float32) * (255.0 / np.maximum(np.array(paper, np.float32), 1)), 0, 255).astype(np.uint8)
     gray = imaging.to_gray(wb)
     norm = imaging.normalize(gray, imaging.background(gray, dpi))
@@ -86,13 +247,22 @@ def _recognize(rgb: np.ndarray, dpi: float, opts: Options, single_thread: bool, 
     ink &= ~rule_mask
     ocr_input = norm.copy()
     ocr_input[rule_mask & ~crossing] = 255  # underlines and table borders confuse the recognizer
+    if zone and zone.keep:
+        ocr_input[~zone.near(dpi)] = 255
     paragraphs = ocr.recognize(ocr_input, opts.lang, dpi, single_thread)
     if not final and _looks_unreadable(paragraphs):
         return None
     ocr.refine(paragraphs, ocr_input, opts.lang, dpi, single_thread)
     ocr.fix_bars(paragraphs)
     paragraphs = layout.rebuild(paragraphs, rules)
-    return _Recognized(wb, norm, ink, rules, rule_mask, paragraphs)
+    excluded, ordered, own, original = [], paragraphs, None, None
+    if zone:
+        paragraphs, excluded, ordered = zone.split(paragraphs)
+        if zone.keep:
+            own, original = zone.claim(paragraphs, excluded, dpi)
+            rules = _clip_rules(rules, own)
+    return _Recognized(wb, norm, ink, rules, rule_mask, paragraphs, ordered, excluded, own, original,
+                       zone.drift if own is not None else 0.0)
 
 
 def _looks_unreadable(paragraphs) -> bool:
@@ -123,23 +293,28 @@ def _turns(rgb: np.ndarray, dpi: float, opts: Options, single_thread: bool) -> i
     return best if scores[best] > max(40, 1.5 * scores[0]) else 0
 
 
-def analyze(rgb: np.ndarray, dpi: float, opts: Options, single_thread: bool = True) -> tuple[PageLayout, int]:
+def analyze(rgb: np.ndarray, dpi: float, opts: Options, single_thread: bool = True,
+            zone: _Zone | None = None) -> tuple[PageLayout, int]:
     """Returns the layout and the clockwise quarter-turns applied to make the page upright."""
     turns = 0
-    rec = _recognize(rgb, dpi, opts, single_thread, final=not opts.rotate)
+    rec = _recognize(rgb, dpi, opts, single_thread, final=not opts.rotate, zone=zone)
     # trying every orientation costs more than the OCR itself: only when the text reads badly
     if rec is None:
         turns = _turns(rgb, dpi, opts, single_thread)
         if turns:
             rgb = np.ascontiguousarray(np.rot90(rgb, k=-turns))
-        rec = _recognize(rgb, dpi, opts, single_thread, final=True)
+            zone = zone and zone.turned(turns)
+        rec = _recognize(rgb, dpi, opts, single_thread, final=True, zone=zone)
     return _build(rec, dpi, opts), turns
 
 
 def _build(rec: _Recognized, dpi: float, opts: Options) -> PageLayout:
     catalog = FontCatalog.system()
-    wb, norm, ink, paragraphs = rec.wb, rec.norm, rec.ink, rec.paragraphs
-    page = PageLayout(width=wb.shape[1], height=wb.shape[0], dpi=dpi, paragraphs=paragraphs, rules=rec.rules)
+    wb, norm, ink = rec.wb, rec.norm, rec.ink
+    # paragraphs cut by a mask are matched whole: the more text, the surer the font
+    excluded = {id(ln) for p in rec.excluded for ln in p.lines}
+    paragraphs = [p for p in rec.ordered if any(id(ln) not in excluded for ln in p.lines)]
+    page = PageLayout(width=wb.shape[1], height=wb.shape[0], dpi=dpi, paragraphs=rec.paragraphs, rules=rec.rules)
 
     black = float(np.percentile(norm[ink], 5)) if ink.any() else 0.0
     dark = np.clip((255.0 - norm) / max(1.0, 255.0 - black), 0, 1).astype(np.float32)
@@ -162,7 +337,7 @@ def _build(rec: _Recognized, dpi: float, opts: Options) -> PageLayout:
     kept = np.zeros(ink.shape, bool)
     soft = norm < 235
     pad = max(1, int(dpi / 150))
-    for p in paragraphs:
+    for p in rec.paragraphs:
         for ln in p.lines:
             for w in ln.words:
                 w.suspect = id(w) not in printed and _is_suspect(w, samples.get(id(w)), ln.size_px, opts, usual_size)
@@ -177,17 +352,82 @@ def _build(rec: _Recognized, dpi: float, opts: Options) -> PageLayout:
                     x0, y0, x1, y1 = _union(w.box, w.ink)
                     x0, y0, x1, y1 = max(0, x0 - pad), max(0, y0 - pad), x1 + pad, y1 + pad
                     text_mask[y0:y1, x0:x1] |= soft[y0:y1, x0:x1]
+    if rec.excluded and rec.own is None:
+        page.stencils = _stencils(rec, dark, text_mask, kept, opts)
+        page.paragraphs = _searchable(rec, catalog)
     text_mask = cv2.dilate(text_mask.astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool)
     _assign_colors(paragraphs, wb, dark)
 
     clean = regions.fill_holes(wb, text_mask | rec.rule_mask, dpi)
     content = regions.content_mask(clean, dpi, kept)
-    keep_bg = opts.background == "keep" or (opts.background == "auto" and not regions.paper_is_plain(clean, content))
+    page.original, page.drift = rec.original, rec.drift
+    not_paper = content if rec.own is None else content | ~rec.own
+    keep_bg = opts.background == "keep" or (opts.background == "auto" and not regions.paper_is_plain(clean, not_paper))
+    if not keep_bg:
+        content |= regions.tints(clean, dpi)
+    if rec.own is not None:
+        clean[~rec.own] = 255
+        content &= rec.own
     if keep_bg:
         page.background = regions.background_image(clean, dpi)
     else:
-        page.figures = regions.extract_figures(clean, content | regions.tints(clean, dpi), dpi)
+        page.figures = regions.extract_figures(clean, content, dpi)
     return page
+
+
+def _stencils(rec: _Recognized, dark: np.ndarray, text_mask: np.ndarray, kept: np.ndarray, opts: Options) -> list:
+    """The excluded words as scanned, with paper and ink levelled like the converted text; adds them to text_mask."""
+    words = [(ln, w) for p in rec.excluded for ln in p.lines for w in ln.words]
+    for ln, w in words:
+        match.measure(w, dark, rec.ink, ln.box)
+    _assign_colors(rec.excluded, rec.wb, dark)
+    _, labels, _, centroids = cv2.connectedComponentsWithStats(rec.ink.astype(np.uint8), connectivity=8)
+    layers: list[tuple[tuple, np.ndarray]] = []
+    for _, w in words:
+        x0, y0, x1, y1 = box = _union(w.box, w.ink)
+        found = np.unique(labels[y0:y1, x0:x1])
+        c = centroids[found]
+        # whole letters only: a neighbour's descender stays with its own word
+        found = found[(found > 0) & (c[:, 0] >= x0) & (c[:, 0] < x1) & (c[:, 1] >= y0) & (c[:, 1] < y1)]
+        if w.conf < opts.suspect_conf or not len(found):
+            kept[y0:y1, x0:x1] = True
+            continue
+        layer = next((m for color, m in layers if max(abs(a - b) for a, b in zip(color, w.color)) < 40), None)
+        if layer is None:
+            layer = np.zeros(rec.ink.shape, np.uint8)
+            layers.append((w.color, layer))
+        layer[y0:y1, x0:x1] |= np.isin(labels[y0:y1, x0:x1], found)
+    out = []
+    for color, layer in layers:
+        halo = cv2.dilate(layer, np.ones((5, 5), np.uint8)).astype(bool)
+        text_mask |= halo & (rec.norm < 235)
+        x, y, w, h = cv2.boundingRect(halo.astype(np.uint8))
+        crop = np.s_[y:y + h, x:x + w]
+        peak = max(0.2, float(np.percentile(dark[layer > 0], 95)))
+        level = np.clip((dark[crop] / peak - LIGHT) / (DARK - LIGHT), 0, 1) * halo[crop]
+        out.append(regions.stencil(level, color, (x, y, x + w, y + h)))
+    return out
+
+
+def _searchable(rec: _Recognized, catalog: FontCatalog) -> list[Paragraph]:
+    """The page's paragraphs with the excluded words as classic OCR text: invisible, stretched over the scanned ones."""
+    face = catalog.face("Arial" if "Arial" in catalog.families else catalog.families[0], False, False)
+    excluded = {id(ln) for p in rec.excluded for ln in p.lines}
+    out = []
+    for p in rec.ordered:
+        lines = []
+        for ln in p.lines:
+            if id(ln) not in excluded:
+                lines.append(ln)
+                continue
+            size = max(4.0, 1.2 * statistics.median(w.box[3] - w.box[1] for w in ln.words))
+            for w in ln.words:
+                w = replace(w, suspect=True, face=face, origin_x=float(w.box[0]))
+                natural = sum(advance(face, c) for c in w.text) * size
+                lines.append(Line([w], w.box, baseline=ln.baseline, size_px=size,
+                                  hscale=(w.box[2] - w.box[0]) / natural if natural else 1.0))
+        out.append(Paragraph(lines, p.box))
+    return out
 
 
 def _union(a, b):
@@ -266,44 +506,68 @@ def _snap(c: np.ndarray) -> tuple[int, int, int]:
 
 
 def _work(args) -> tuple[int, PageLayout | None, int, float, float]:
-    path, pno, opts, single_thread = args
+    path, pno, opts, single_thread, areas, rest = args
     if single_thread:
         cv2.setNumThreads(1)
+    zone = None
     with pymupdf.open(path) as doc:
         page = doc[pno]
-        if not opts.force and not page_needs_clearscan(page):
-            return pno, None, 0, 0, 0
+        if areas is None:
+            if not opts.force and not page_needs_clearscan(page):
+                return pno, None, 0, 0, 0
+        elif not opts.force and (written := _states_of_text(page, areas)):
+            rest = "keep"  # real text around the areas is not to be rasterized
+            if True in written or areas.states(visible_box(page)) == {False}:
+                return pno, None, 0, 0, 0
         rgb, dpi = render(page)
         w, h = page.rect.width, page.rect.height
-    layout, turns = analyze(rgb, dpi, opts, single_thread)
+        if areas is not None:
+            zone = _Zone.create(page, areas, rest == "keep", rgb.shape[:2])
+    layout, turns = analyze(rgb, dpi, opts, single_thread, zone)
     if turns % 2:
         w, h = h, w
     return pno, layout, turns, w, h
 
 
 def convert(src: Path, dst: Path, opts: Options, pages: list[int] | None = None,
-            progress: Callable[[int, int], None] | None = None) -> dict:
+            progress: Callable[[int, int], None] | None = None, areas: list[PageAreas] | None = None,
+            rest: str = "keep") -> dict:
+    """`areas` limits ClearScan to parts of the pages; `rest` is what happens to the others.
+
+    keep: they stay exactly as they are | ocr: classic OCR, invisible text on the cleaned scan.
+    """
     ocr.check_tesseract(opts.lang)
     catalog = FontCatalog.system()
     tmp = None
     if src.suffix.lower() != ".pdf":
         src = tmp = _image_to_pdf(src)
     try:
-        return _convert(src, dst, opts, catalog, pages, progress)
+        return _convert(src, dst, opts, catalog, pages, progress, areas, rest)
     finally:
         if tmp:
             tmp.unlink(missing_ok=True)
 
 
 def _convert(src: Path, dst: Path, opts: Options, catalog: FontCatalog, pages: list[int] | None,
-             progress: Callable[[int, int], None] | None) -> dict:
+             progress: Callable[[int, int], None] | None, areas: list[PageAreas] | None, rest: str) -> dict:
     doc = pymupdf.open(src)
     pages = pages if pages is not None else list(range(len(doc)))
-    jobs = opts.jobs or max(1, min(len(pages), (os.cpu_count() or 2)))
     results: dict[int, tuple] = {}
-    done = 0
+    partial: dict[int, PageAreas] = {}
+    if areas is not None:
+        for p in pages:
+            states = areas[p].states(visible_box(doc[p]))
+            if states == {False} and rest == "keep":
+                results[p] = p, None, 0, 0, 0
+            elif False in states:
+                partial[p] = areas[p]
+    tasks = [(str(src), p, opts, True, partial.get(p), rest) for p in pages if p not in results]
+    jobs = opts.jobs or max(1, min(len(tasks), (os.cpu_count() or 2)))
+    done = len(results)
+    if progress and done:
+        progress(done, len(pages))
     if jobs == 1:
-        it = map(_work, [(str(src), p, opts, False) for p in pages])
+        it = map(_work, [(*t[:3], False, *t[4:]) for t in tasks])
         for r in it:
             results[r[0]] = r
             done += 1
@@ -311,7 +575,7 @@ def _convert(src: Path, dst: Path, opts: Options, catalog: FontCatalog, pages: l
                 progress(done, len(pages))
     else:
         with ProcessPoolExecutor(max_workers=jobs) as pool:
-            for r in pool.map(_work, [(str(src), p, opts, True) for p in pages]):
+            for r in pool.map(_work, tasks):
                 results[r[0]] = r
                 done += 1
                 if progress:
@@ -321,10 +585,13 @@ def _convert(src: Path, dst: Path, opts: Options, catalog: FontCatalog, pages: l
     builder = PdfBuilder(catalog, opts.lang)
     stats = {"converted": 0, "copied": 0, "recreated": len(recreated)}
     for pno in pages:
-        _, layout, _, w, h = results[pno]
+        _, layout, turns, w, h = results[pno]
         if layout is None:
             builder.copy_page(doc, pno)
             stats["copied"] += 1
+        elif layout.original is not None:
+            builder.overlay_page(doc, pno, layout, partial[pno], turns)
+            stats["converted"] += 1
         else:
             builder.add_page(layout, w, h)
             stats["converted"] += 1

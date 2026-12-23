@@ -49,15 +49,17 @@ def visible_box(page: pymupdf.Page) -> Rect:
             min(media.x1, crop.x1), min(media.y1, media.y1 - crop.y0))
 
 
-def pdf_to_view(page: pymupdf.Page) -> pymupdf.Matrix:
+def pdf_to_view(page: pymupdf.Page, rotation: int | None = None) -> pymupdf.Matrix:
     """PDF coordinates -> the page as displayed: points, origin top-left, rotation applied.
 
-    PyMuPDF's own matrices ignore the CropBox on rotated pages.
+    PyMuPDF's own matrices ignore the CropBox on rotated pages. With rotation=0 the result is the
+    space PyMuPDF reports text in, whatever the page's rotation.
     """
+    rotation = page.rotation if rotation is None else rotation
     x0, y0, x1, y1 = visible_box(page)
     w, h = x1 - x0, y1 - y0
     turned = {0: pymupdf.Matrix(1, 0, 0, -1, -x0, y1), 90: pymupdf.Matrix(0, 1, 1, 0, -y0, -x0),
-              180: pymupdf.Matrix(-1, 0, 0, 1, x1, -y0), 270: pymupdf.Matrix(0, -1, -1, 0, y1, x1)}[page.rotation]
+              180: pymupdf.Matrix(-1, 0, 0, 1, x1, -y0), 270: pymupdf.Matrix(0, -1, -1, 0, y1, x1)}[rotation]
     unit = page.rect.width / (h if page.rotation % 180 else w)  # UserUnit
     return turned * pymupdf.Matrix(unit, unit)
 
@@ -65,6 +67,12 @@ def pdf_to_view(page: pymupdf.Page) -> pymupdf.Matrix:
 def convert(rect, matrix: pymupdf.Matrix) -> Rect:
     r = pymupdf.Rect(rect) * matrix
     return r.x0, r.y0, r.x1, r.y1
+
+
+def text_centre(bbox, page: pymupdf.Page) -> tuple[float, float]:
+    """PDF coordinates of the centre of a text box reported by PyMuPDF."""
+    x0, y0, x1, y1 = bbox
+    return tuple(pymupdf.Point((x0 + x1) / 2, (y0 + y1) / 2) * ~pdf_to_view(page, 0))
 
 
 class AreaSelection:

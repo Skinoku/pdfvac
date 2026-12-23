@@ -33,10 +33,8 @@ class _ClearScanJob(QObject):
     def run(self) -> None:
         from ..clearscan import Options, convert
         try:
-            if self.areas:
-                raise NotImplementedError("processing of selected areas")
             stats = convert(self.src, self.dst, Options(lang=self.lang, handwriting=self.handwriting),
-                            progress=self.progress.emit)
+                            progress=self.progress.emit, areas=self.areas, rest=self.rest)
             self.finished.emit(stats, None)
         except Exception as e:  # noqa: BLE001 - reported in the UI
             self.finished.emit(None, e)
