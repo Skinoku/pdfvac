@@ -12,8 +12,9 @@ from PySide6.QtWidgets import (QApplication, QColorDialog, QDoubleSpinBox, QFile
 
 from ..areas import PageAreas, visible_box
 from .areas import ClearScanDialog
-from .document import EditableDocument
+from .document import ALL_PAGES, EditableDocument
 from .i18n import tr
+from .organizer import Organizer
 from .pdfvac_tools import OcrDialog, OptimizeDialog, RunDialog, ToolDialog
 from .view import S, PageView
 
@@ -89,6 +90,7 @@ class MainWindow(QMainWindow):
         self.a_clearscan = self._action("clearscan", self.clearscan, "Ctrl+Shift+R", "scanner")
         self.a_ocr = self._action("classic_ocr", lambda: self.run_tool(OcrDialog))
         self.a_optimize = self._action("optimize", lambda: self.run_tool(OptimizeDialog))
+        self.a_organize = self._action("organize", self.organize, "Ctrl+Shift+O")
         self.handwriting_menu = QMenu(tr("handwriting"), self)
         group = QActionGroup(self)
         self.handwriting_actions = {}
@@ -125,6 +127,8 @@ class MainWindow(QMainWindow):
         m.addMenu(self.handwriting_menu)
         m.addSeparator()
         m.addActions([self.a_ocr, self.a_optimize])
+        m.addSeparator()
+        m.addAction(self.a_organize)
 
     def _wrap_tool(self, original):
         def set_tool(tool: str) -> None:
@@ -252,7 +256,8 @@ class MainWindow(QMainWindow):
         areas = self.view.areas
         for a in (self.a_zoom_in, self.a_zoom_out, self.a_fit):
             a.setEnabled(has)
-        for a in (self.a_save, self.a_save_as, self.a_clearscan, self.a_tool_edit, self.a_tool_text):
+        for a in (self.a_save, self.a_save_as, self.a_clearscan, self.a_tool_edit, self.a_tool_text,
+                  self.a_organize):
             a.setEnabled(has and not areas)
         for a in (self.a_open, self.a_ocr, self.a_optimize):
             a.setEnabled(not areas)
@@ -328,8 +333,8 @@ class MainWindow(QMainWindow):
             return
         if self.view.undo_text():
             return
-        if self.doc and (pno := self.doc.undo()) is not None:
-            self.view.refresh(pno)
+        if self.doc:
+            self._changed(self.doc.undo())
 
     def redo(self) -> None:
         if self.view.areas:
@@ -337,7 +342,14 @@ class MainWindow(QMainWindow):
             return
         if self.view.redo_text():
             return
-        if self.doc and (pno := self.doc.redo()) is not None:
+        if self.doc:
+            self._changed(self.doc.redo())
+
+    def _changed(self, pno: int | None) -> None:
+        if pno == ALL_PAGES:
+            self.view.set_document(self.doc)
+            self._update_state()
+        elif pno is not None:
             self.view.refresh(pno)
 
     def _confirm_discard(self) -> bool:
@@ -356,6 +368,21 @@ class MainWindow(QMainWindow):
             event.accept()
         else:
             event.ignore()
+
+    # --- pages ---------------------------------------------------------------------------
+
+    def organize(self) -> None:
+        if not self.doc or self._job:
+            return
+        self.view.commit_edit()
+        dialog = Organizer(self.doc.doc, self.doc.name, self)
+        if not dialog.exec():
+            return
+        try:
+            self.doc.arrange(dialog.arrangement.pages, dialog.arrangement.sources)
+        except Exception as e:  # noqa: BLE001 - the document is as before
+            QMessageBox.critical(self, tr("error_title"), tr("edit_failed", error=e))
+        self._changed(ALL_PAGES)
 
     # --- pdfvac --------------------------------------------------------------------------
 

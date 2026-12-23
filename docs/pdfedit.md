@@ -133,6 +133,15 @@ A PySide6 editor for born-digital PDFs and ClearScan output. Images
   conformance. Options the installed tools cannot perform are greyed out.
   Nothing is written to the destination if the run is cancelled.
 
+- **Organize Pages** (Tools menu, `Ctrl+Shift+O`): thumbnails to reorder by
+  dragging, rotate, duplicate, reverse, delete, cut and paste. Pages can be
+  inserted from other PDFs or images (all or a range, also by dropping files on
+  the window) and exported to a new file, to one file per page, or to the end
+  of an existing PDF. Nothing changes until *Apply*, which is a single undo
+  step; the outline and the links between pages follow the pages. The feature
+  is modelled on [PDF Arranger](https://github.com/pdfarranger/pdfarranger)
+  (GPL-3.0), rewritten for Qt and PyMuPDF.
+
 The UI follows the system language (English or Italian). `PDFEDIT_LANG=en`
 overrides it. Strings live in `pdfedit/editor/locale.yml`.
 

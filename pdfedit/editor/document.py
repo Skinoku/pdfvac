@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pymupdf
 
+from ..arrange import PageRef, apply
 from ..fonts import FontCatalog, FontFace, metrics
 from ..recreate import PREFIX, load_face
 from ..writer import FontSet, resources_dict
@@ -335,6 +336,9 @@ def _recreated_faces(doc: pymupdf.Document) -> list[FontFace]:
     return faces
 
 
+ALL_PAGES = -1  # returned by undo and redo when the pages themselves changed
+
+
 class EditableDocument:
     def __init__(self, source: str | Path | bytes, name: str | None = None):
         if isinstance(source, (bytes, bytearray)):
@@ -346,15 +350,18 @@ class EditableDocument:
         if not self.doc.is_pdf:
             raise ValueError("not a PDF")
         self.name = name or (self.path.name if self.path else "untitled.pdf")
-        self.recreated = _recreated_faces(self.doc)
-        self.catalog = FontCatalog.installed().with_faces(self.recreated)
-        self.fonts = FontResolver(self.catalog)
-        self._measure = FontSet(self.catalog)
+        self._load_fonts()
         self._undo: list[_Step] = []
         self._redo: list[_Step] = []
         self._blocks: dict[int, list[TextBlock]] = {}
         self._images: dict[int, list[ImageRef]] = {}
         self.modified = False
+
+    def _load_fonts(self) -> None:
+        self.recreated = _recreated_faces(self.doc)
+        self.catalog = FontCatalog.installed().with_faces(self.recreated)
+        self.fonts = FontResolver(self.catalog)
+        self._measure = FontSet(self.catalog)
 
     # --- reading -------------------------------------------------------------------------
 
@@ -465,6 +472,25 @@ class EditableDocument:
         with self._op("delete image", img.page):
             _patch_do(self.doc, img, None)
 
+    def arrange(self, pages: list[PageRef], sources: list[pymupdf.Document]) -> None:
+        """Reorders, rotates, adds and removes pages, as one undoable step."""
+        before = self.doc.tobytes()  # keeps the object numbers, so earlier undo steps stay valid
+        try:
+            apply(self.doc, pages, sources)
+        except BaseException:
+            self._reopen(before)
+            raise
+        self._undo.append(_Step("arrange pages", ALL_PAGES, before, None))
+        self._redo.clear()
+        self.modified = True
+        self.invalidate()
+        self._load_fonts()
+
+    def _reopen(self, data: bytes) -> None:
+        self.doc = pymupdf.open("pdf", data)
+        self.invalidate()
+        self._load_fonts()
+
     @contextlib.contextmanager
     def _op(self, name: str, pno: int):
         before = _snapshot(self.doc, pno)
@@ -496,24 +522,32 @@ class EditableDocument:
         return bool(self._redo)
 
     def undo(self) -> int | None:
-        """Returns the page that changed."""
+        """Returns the page that changed, or ALL_PAGES."""
         if not self._undo:
             return None
         step = self._undo.pop()
-        _restore(self.doc, step.before)
+        if step.page == ALL_PAGES:
+            step.after = self.doc.tobytes()
+            self._reopen(step.before)
+        else:
+            _restore(self.doc, step.before)
+            self.invalidate(step.page)
         self._redo.append(step)
         self.modified = True
-        self.invalidate(step.page)
         return step.page
 
     def redo(self) -> int | None:
         if not self._redo:
             return None
         step = self._redo.pop()
-        _restore(self.doc, step.after)
+        if step.page == ALL_PAGES:
+            self._reopen(step.after)
+            step.after = None
+        else:
+            _restore(self.doc, step.after)
+            self.invalidate(step.page)
         self._undo.append(step)
         self.modified = True
-        self.invalidate(step.page)
         return step.page
 
     # --- saving --------------------------------------------------------------------------
@@ -538,8 +572,8 @@ class EditableDocument:
 class _Step:
     name: str
     page: int
-    before: dict
-    after: dict
+    before: dict | bytes  # page objects, or the whole document for ALL_PAGES
+    after: dict | bytes | None
 
 
 _REF = re.compile(r"(\d+) 0 R")

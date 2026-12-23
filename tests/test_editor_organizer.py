@@ -1,0 +1,149 @@
+import os
+
+import pymupdf
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("PDFEDIT_LANG", "en")
+QtWidgets = pytest.importorskip("PySide6.QtWidgets")
+
+from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl  # noqa: E402
+from PySide6.QtGui import QDropEvent  # noqa: E402
+
+from pdfedit.editor import organizer as module  # noqa: E402
+from pdfedit.editor.app import MainWindow  # noqa: E402
+from pdfedit.editor.document import EditableDocument  # noqa: E402
+from pdfedit.editor.organizer import Organizer  # noqa: E402
+
+
+def _doc(*texts):
+    doc = pymupdf.open()
+    for t in texts:
+        doc.new_page(width=300, height=400).insert_text((50, 50), t, fontsize=40)
+    return doc
+
+
+def _texts(doc):
+    return [p.get_text().strip() for p in doc]
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+@pytest.fixture
+def org(app):
+    dialog = Organizer(_doc(*"abcde"), "book.pdf")
+    dialog.show()
+    for _ in range(12):
+        app.processEvents()
+    yield dialog
+    dialog.done(0)
+
+
+def _order(org):
+    return [r.page for r in org.arrangement.pages]
+
+
+def _drop(org, pos, urls=()):
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(u)) for u in urls])
+    event = QDropEvent(QPointF(pos), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
+                       Qt.KeyboardModifier.NoModifier)
+    if not urls:
+        event.source = lambda: org.list
+    org.list.dropEvent(event)
+
+
+def test_thumbnails_are_drawn_and_follow_rotation(org, app):
+    assert len(org._thumbs) == 5 and not org._timer.isActive()
+    size = org.list.item(0).icon().availableSizes()[0]
+    assert size.height() > size.width()
+    org._select([0])
+    org.a_right.trigger()
+    size = org.list.item(0).icon().availableSizes()[0]
+    assert size.width() > size.height()
+    assert org.rows() == [0] and org.ok.isEnabled()
+    org.a_undo.trigger()
+    assert not org.ok.isEnabled()
+
+
+def test_dragging_reorders(org):
+    org._select([0, 1])
+    r = org.list.visualItemRect(org.list.item(3))
+    _drop(org, r.center() + (r.topRight() - r.topLeft()) / 4)  # right half of the fourth page
+    assert _order(org) == [2, 3, 0, 1, 4] and org.rows() == [2, 3]
+    r = org.list.visualItemRect(org.list.item(0))
+    _drop(org, r.topLeft() + (r.center() - r.topLeft()) / 2)
+    assert _order(org) == [0, 1, 2, 3, 4]
+
+
+def test_keyboard_actions(org):
+    org.a_odd.trigger()
+    assert org.rows() == [0, 2, 4]
+    org.a_cut.trigger()
+    assert _order(org) == [1, 3]
+    org._select([0])
+    org.a_paste.trigger()
+    assert _order(org) == [1, 0, 2, 4, 3] and org.rows() == [1, 2, 3]
+    org.a_reverse.trigger()
+    assert _order(org) == [1, 4, 2, 0, 3]
+    org.a_all.trigger()
+    org.a_delete.trigger()
+    assert _order(org) == [] and not org.ok.isEnabled()  # a document needs a page
+    org.a_blank.trigger()
+    assert org.ok.isEnabled()
+
+
+def test_inserting_a_dropped_file(org, tmp_path, monkeypatch):
+    _doc("x", "y", "z").save(tmp_path / "other.pdf")
+    monkeypatch.setattr(module.QInputDialog, "getText", lambda *a, **k: ("3,1", True))
+    _drop(org, org.list.visualItemRect(org.list.item(1)).topLeft(), [tmp_path / "other.pdf"])
+    assert _texts(org.arrangement.build(org.arrangement.pages)) == ["a", "z", "x", "b", "c", "d", "e"]
+    errors = []
+    monkeypatch.setattr(module.QMessageBox, "critical", lambda *a: errors.append(a))
+    (tmp_path / "broken.pdf").write_bytes(b"nothing")
+    assert org.insert_file(tmp_path / "broken.pdf", 0) == 0 and errors
+
+
+def test_exporting(org, tmp_path, monkeypatch):
+    monkeypatch.setattr(module.QMessageBox, "information", lambda *a: None)
+    monkeypatch.setattr(module.QFileDialog, "getSaveFileName", lambda *a, **k: (str(tmp_path / "part"), ""))
+    monkeypatch.setattr(module.QFileDialog, "getExistingDirectory", lambda *a, **k: str(tmp_path))
+    org._select([1, 3])
+    org.a_export.trigger()
+    assert _texts(pymupdf.open(tmp_path / "part.pdf")) == ["b", "d"]
+    org.a_export_each.trigger()
+    assert _texts(pymupdf.open(tmp_path / "book_2.pdf")) == ["b"] and (tmp_path / "book_4.pdf").exists()
+
+
+def test_applying_is_one_undoable_step(app, monkeypatch):
+    win = MainWindow()
+    win.show()
+    win._set_doc(EditableDocument(_doc("a", "b", "c").tobytes(), name="t.pdf"))
+    app.processEvents()
+    block = win.doc.blocks(0)[0]
+    win.doc.replace_block(block, [])  # an ordinary edit before and after
+    assert _texts(win.doc.doc) == ["", "b", "c"]
+
+    def arrange(dialog):
+        dialog.arrangement.move([2], 0)
+        dialog.arrangement.rotate([0], 90)
+        dialog.arrangement.delete([1])
+        return 1
+    monkeypatch.setattr(Organizer, "exec", arrange)
+    win.a_organize.trigger()
+    assert _texts(win.doc.doc) == ["c", "b"] and win.doc.doc[0].rotation == 90
+    assert len(win.view.pages) == 2 and win.doc.modified
+    win.doc.replace_block(win.doc.blocks(1)[0], [])
+    assert _texts(win.doc.doc) == ["c", ""]
+    for state in (["c", "b"], ["", "b", "c"], ["a", "b", "c"]):
+        win.undo()
+        assert _texts(win.doc.doc) == state and len(win.view.pages) == len(state)
+    assert not win.a_undo.isEnabled()
+    for state in (["", "b", "c"], ["c", "b"], ["c", ""]):
+        win.redo()
+        assert _texts(win.doc.doc) == state
+    win.doc.modified = False
+    win.close()

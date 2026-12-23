@@ -1,0 +1,389 @@
+"""Organize Pages: reorder, rotate, add, delete, and exchange pages with other files.
+
+Modelled on PDF Arranger (https://github.com/pdfarranger/pdfarranger, GPL-3.0), rewritten for Qt.
+"""
+from __future__ import annotations
+
+from collections import OrderedDict
+from pathlib import Path
+
+import pymupdf
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QTransform
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QInputDialog, QListView,
+                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QToolBar, QToolButton, QVBoxLayout,
+                               QWidget)
+
+from ..arrange import BLANK, Arrangement, PageRef, export, open_source, parse_pages
+from .i18n import tr
+
+THUMB = 170  # px, longest side
+CACHED = 600  # thumbnails kept in memory
+
+
+class PageList(QListWidget):
+    def __init__(self, organizer: Organizer):
+        super().__init__(organizer)
+        self.organizer = organizer
+        self.setViewMode(QListView.ViewMode.IconMode)
+        self.setMovement(QListView.Movement.Static)  # rows are moved in dropEvent, never placed freely
+        self.setResizeMode(QListView.ResizeMode.Adjust)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.setIconSize(QSize(THUMB, THUMB))
+        self.setGridSize(QSize(THUMB + 24, THUMB + 36))
+        self.setUniformItemSizes(True)
+        self.setDragEnabled(True)
+        self.setAcceptDrops(True)
+        self.setDropIndicatorShown(False)
+        self._drop: int | None = None
+
+    def drop_row(self, pos) -> int:
+        """The row before which something dropped here goes."""
+        best = self.count()
+        for i in range(self.count()):
+            r = self.visualItemRect(self.item(i))
+            if pos.y() < r.top() or (pos.y() <= r.bottom() and pos.x() < r.center().x()):
+                best = i
+                break
+        return best
+
+    def _accepts(self, event) -> bool:
+        return event.source() is self or event.mimeData().hasUrls()
+
+    def dragEnterEvent(self, event):
+        event.setAccepted(self._accepts(event))
+
+    def dragMoveEvent(self, event):
+        super().dragMoveEvent(event)  # scrolls near the borders
+        self._drop = self.drop_row(event.position().toPoint())
+        event.setAccepted(self._accepts(event))
+        self.viewport().update()
+
+    def dragLeaveEvent(self, event):
+        self._drop = None
+        self.viewport().update()
+
+    def dropEvent(self, event):
+        row, self._drop = self.drop_row(event.position().toPoint()), None
+        if event.source() is self:
+            self.organizer.move(row)
+        else:
+            for url in reversed(event.mimeData().urls()):
+                if url.isLocalFile():
+                    self.organizer.insert_file(Path(url.toLocalFile()), row)
+        # a copy: Qt deletes the dragged rows after a move
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
+        self.viewport().update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if self._drop is None or not self.count():
+            return
+        last = self._drop >= self.count()
+        r = self.visualItemRect(self.item(min(self._drop, self.count() - 1)))
+        x = r.right() if last else r.left()
+        painter = QPainter(self.viewport())
+        painter.setPen(QPen(QColor(40, 110, 230), 3))
+        painter.drawLine(x, r.top(), x, r.bottom())
+
+
+class Organizer(QDialog):
+    def __init__(self, doc: pymupdf.Document, name: str, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.settings = QSettings("pdfvac", "pdfedit")
+        self.arrangement = Arrangement(doc)
+        self.stem = Path(name).stem
+        self.clipboard: list[PageRef] = []
+        self._thumbs: OrderedDict[tuple, QPixmap] = OrderedDict()
+        self.setWindowTitle(tr("organize").replace("&", "").rstrip("…"))
+        self.resize(1000, 720)
+        root = QVBoxLayout(self)
+        self.list = PageList(self)
+        self._build_actions(root)
+        root.addWidget(self.list)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        self.ok.setText(tr("apply"))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(tr("cancel"))
+        for b in buttons.buttons():
+            b.setAutoDefault(False)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        root.addWidget(buttons)
+        self.list.itemSelectionChanged.connect(self._sync)
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(lambda pos: self.menu().exec(self.list.mapToGlobal(pos)))
+        self._timer = QTimer(self)
+        self._timer.setInterval(0)
+        self._timer.timeout.connect(self._draw_next)
+        self.list.verticalScrollBar().valueChanged.connect(lambda _: self._timer.start())
+        self._show([])
+
+    def _build_actions(self, root: QVBoxLayout) -> None:
+        K = QKeySequence.StandardKey
+
+        def action(key, slot, shortcut=None, icon=None) -> QAction:
+            a = QAction(QIcon.fromTheme(icon) if icon else QIcon(), tr(key), self)
+            if shortcut:
+                a.setShortcut(shortcut)
+            a.triggered.connect(lambda _=False: slot())
+            self.addAction(a)
+            return a
+
+        ar = self.arrangement
+        self.a_undo = action("undo", lambda: self._history(ar.undo), K.Undo, "edit-undo")
+        self.a_redo = action("redo", lambda: self._history(ar.redo), K.Redo, "edit-redo")
+        self.a_insert = action("insert_pages", self.insert_dialog, "Ctrl+I", "document-import")
+        self.a_blank = action("insert_blank", lambda: self._show(ar.insert_blank(self._after())), None, "document-new")
+        self.a_left = action("rotate_left", lambda: self._change(ar.rotate, -90), "Ctrl+Left", "object-rotate-left")
+        self.a_right = action("rotate_right", lambda: self._change(ar.rotate, 90), "Ctrl+Right", "object-rotate-right")
+        self.a_delete = action("delete", lambda: self._change(ar.delete), K.Delete, "edit-delete")
+        self.a_duplicate = action("duplicate", lambda: self._change(ar.duplicate), "Ctrl+D")
+        self.a_reverse = action("reverse_pages", lambda: self._change(ar.reverse))
+        self.a_cut = action("cut", self._cut, K.Cut, "edit-cut")
+        self.a_copy = action("copy", self._copy, K.Copy, "edit-copy")
+        self.a_paste = action("paste_after", lambda: self._show(ar.insert(self.clipboard, self._after())), K.Paste,
+                              "edit-paste")
+        self.a_paste_before = action("paste_before", lambda: self._show(ar.insert(self.clipboard, self._before())),
+                                     "Ctrl+Shift+V")
+        self.a_export = action("export_pages", self.export_dialog, "Ctrl+E", "document-export")
+        self.a_export_each = action("export_each", self.export_each_dialog)
+        self.a_all = action("select_all", self.list.selectAll, K.SelectAll)
+        self.a_odd = action("select_odd", lambda: self._select(range(0, self.list.count(), 2)))
+        self.a_even = action("select_even", lambda: self._select(range(1, self.list.count(), 2)))
+        self.a_invert = action("select_invert",
+                               lambda: self._select(set(range(self.list.count())) - set(self.rows())))
+
+        bar = QToolBar(self)
+        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonFollowStyle)
+        bar.addActions([self.a_undo, self.a_redo])
+        bar.addSeparator()
+        bar.addActions([self.a_insert, self.a_blank, self.a_delete])
+        bar.addSeparator()
+        bar.addActions([self.a_left, self.a_right])
+        bar.addSeparator()
+        bar.addAction(self.a_export)
+        more = QToolButton(self)
+        more.setText(tr("more"))
+        more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        more.setMenu(self.menu())
+        bar.addWidget(more)
+        root.addWidget(bar)
+
+    def menu(self) -> QMenu:
+        menu = QMenu(self)
+        for group in ([self.a_cut, self.a_copy, self.a_paste, self.a_paste_before],
+                      [self.a_left, self.a_right, self.a_duplicate, self.a_reverse, self.a_delete],
+                      [self.a_insert, self.a_blank], [self.a_export, self.a_export_each],
+                      [self.a_all, self.a_odd, self.a_even, self.a_invert]):
+            menu.addActions(group)
+            menu.addSeparator()
+        return menu
+
+    # --- selection -----------------------------------------------------------------------
+
+    def rows(self) -> list[int]:
+        return sorted(self.list.row(i) for i in self.list.selectedItems())
+
+    def _select(self, rows) -> None:
+        self.list.clearSelection()
+        for r in rows:
+            self.list.item(r).setSelected(True)
+
+    def _after(self) -> int:
+        rows = self.rows()
+        return rows[-1] + 1 if rows else self.list.count()
+
+    def _before(self) -> int:
+        rows = self.rows()
+        return rows[0] if rows else 0
+
+    def _sync(self) -> None:
+        rows, ar = self.rows(), self.arrangement
+        for a in (self.a_left, self.a_right, self.a_delete, self.a_duplicate, self.a_cut, self.a_copy, self.a_export,
+                  self.a_export_each):
+            a.setEnabled(bool(rows))
+        self.a_reverse.setEnabled(len(rows) > 1)
+        for a in (self.a_paste, self.a_paste_before):
+            a.setEnabled(bool(self.clipboard))
+        self.a_undo.setEnabled(ar.can_undo())
+        self.a_redo.setEnabled(ar.can_redo())
+        self.ok.setEnabled(ar.changed and bool(ar.pages))
+
+    # --- pages ---------------------------------------------------------------------------
+
+    def _change(self, operation, *args) -> None:
+        if rows := self.rows():
+            self._show(operation(rows, *args))
+
+    def _history(self, step) -> None:
+        step()
+        self._show([])
+
+    def move(self, before: int) -> None:
+        self._change(self.arrangement.move, before)
+
+    def _copy(self) -> None:
+        self.clipboard = [self.arrangement.pages[r] for r in self.rows()] or self.clipboard
+        self._sync()
+
+    def _cut(self) -> None:
+        self._copy()
+        self._change(self.arrangement.delete)
+
+    def _show(self, selected: list[int]) -> None:
+        """Brings the list in line with the arrangement."""
+        pages = self.arrangement.pages
+        self.list.blockSignals(True)
+        while self.list.count() > len(pages):
+            self.list.takeItem(self.list.count() - 1)
+        while self.list.count() < len(pages):
+            self.list.addItem(QListWidgetItem(str(self.list.count() + 1)))
+        for i, ref in enumerate(pages):
+            item = self.list.item(i)
+            if item.data(Qt.ItemDataRole.UserRole) != ref:
+                item.setData(Qt.ItemDataRole.UserRole, ref)
+                item.setIcon(self._icon(ref) or QIcon(self._placeholder()))
+        self._select(selected)
+        self.list.blockSignals(False)
+        if selected:
+            self.list.scrollToItem(self.list.item(selected[0]))
+        self._sync()
+        self._timer.start()
+
+    @staticmethod
+    def _placeholder() -> QPixmap:
+        pix = QPixmap(THUMB, THUMB)
+        pix.fill(Qt.GlobalColor.transparent)
+        return pix
+
+    def _icon(self, ref: PageRef) -> QIcon | None:
+        key = (ref.source, ref.page, ref.size)
+        pix = self._thumbs.get(key)
+        if pix is None:
+            return None
+        self._thumbs.move_to_end(key)
+        return QIcon(pix.transformed(QTransform().rotate(ref.turn)) if ref.turn else pix)
+
+    def _draw_next(self) -> None:
+        """Renders one visible thumbnail per turn of the event loop, so the window stays responsive."""
+        view = self.list.viewport().rect().adjusted(0, -THUMB, 0, THUMB)
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            ref = item.data(Qt.ItemDataRole.UserRole)
+            if (ref.source, ref.page, ref.size) in self._thumbs or not view.intersects(self.list.visualItemRect(item)):
+                continue
+            self._thumbs[ref.source, ref.page, ref.size] = self._render(ref)
+            while len(self._thumbs) > CACHED:
+                self._thumbs.popitem(last=False)
+            for j in range(self.list.count()):
+                other = self.list.item(j)
+                r = other.data(Qt.ItemDataRole.UserRole)
+                if (r.source, r.page, r.size) == (ref.source, ref.page, ref.size):
+                    other.setIcon(self._icon(r))
+            return
+        self._timer.stop()
+
+    def _render(self, ref: PageRef) -> QPixmap:
+        ratio = self.devicePixelRatioF()
+        w, h = ref.size if ref.source == BLANK else self.arrangement.sources[ref.source][ref.page].rect[2:]
+        zoom = THUMB * ratio / max(w, h, 1)
+        if ref.source == BLANK:
+            pix = QPixmap(max(1, round(w * zoom)), max(1, round(h * zoom)))
+            pix.fill(Qt.GlobalColor.white)
+        else:
+            p = self.arrangement.sources[ref.source][ref.page].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+            pix = QPixmap.fromImage(QImage(p.samples, p.width, p.height, p.stride, QImage.Format.Format_RGB888))
+        painter = QPainter(pix)
+        painter.setPen(QColor(150, 150, 150))
+        painter.drawRect(0, 0, pix.width() - 1, pix.height() - 1)
+        painter.end()
+        pix.setDevicePixelRatio(ratio)
+        return pix
+
+    # --- other files ---------------------------------------------------------------------
+
+    def _dir(self) -> str:
+        return self.settings.value("last_dir", str(Path.home()))
+
+    def insert_dialog(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(self, tr("insert_pages"), self._dir(), tr("open_filter"))
+        at = self._after()
+        for path in paths:
+            at += self.insert_file(Path(path), at)
+
+    def insert_file(self, path: Path, at: int) -> int:
+        """Returns the number of pages inserted."""
+        try:
+            doc = open_source(path)
+        except Exception as e:  # noqa: BLE001 - reported to the user
+            QMessageBox.critical(self, tr("error_title"), tr("open_failed", error=f"{path.name}: {e}"))
+            return 0
+        pages = list(range(len(doc)))
+        if len(doc) > 1:
+            pages = self._ask_pages(path.name, len(doc))
+            if not pages:
+                return 0
+        self._show(self.arrangement.insert_document(doc, pages, at))
+        return len(pages)
+
+    def _ask_pages(self, name: str, count: int) -> list[int]:
+        spec = f"1-{count}"
+        while True:
+            spec, ok = QInputDialog.getText(self, tr("insert_pages").replace("&", "").rstrip("…"),
+                                            tr("insert_range", name=name, count=count), text=spec)
+            if not ok:
+                return []
+            try:
+                return parse_pages(spec, count)
+            except ValueError:
+                QMessageBox.warning(self, tr("error_title"), tr("bad_range", count=count))
+
+    def export_dialog(self) -> None:
+        # Qt's own overwrite question has no way to say "add to it"
+        path, _ = QFileDialog.getSaveFileName(self, tr("export_pages"), str(Path(self._dir()) / f"{self.stem}_pages.pdf"),
+                                              tr("pdf_filter"), options=QFileDialog.Option.DontConfirmOverwrite)
+        if not path:
+            return
+        path = Path(path if path.lower().endswith(".pdf") else path + ".pdf")
+        append = False
+        if path.exists():
+            box = QMessageBox(QMessageBox.Icon.Question, self.windowTitle(), tr("export_exists", name=path.name),
+                              QMessageBox.StandardButton.Cancel, self)
+            add = box.addButton(tr("export_append"), QMessageBox.ButtonRole.AcceptRole)
+            replace = box.addButton(tr("export_replace"), QMessageBox.ButtonRole.DestructiveRole)
+            box.exec()
+            if box.clickedButton() not in (add, replace):
+                return
+            append = box.clickedButton() is add
+        self._export([(self.rows(), path)], append)
+
+    def export_each_dialog(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, tr("export_each"), self._dir())
+        if not folder:
+            return
+        digits = len(str(self.list.count()))
+        jobs = [([r], Path(folder) / f"{self.stem}_{r + 1:0{digits}d}.pdf") for r in self.rows()]
+        existing = [p.name for _, p in jobs if p.exists()]
+        names = "\n".join(existing[:10]) + ("\n…" if len(existing) > 10 else "")
+        if existing and QMessageBox.question(self, self.windowTitle(), tr("overwrite", names=names)) \
+                != QMessageBox.StandardButton.Yes:
+            return
+        self._export(jobs)
+
+    def _export(self, jobs: list[tuple[list[int], Path]], append: bool = False) -> None:
+        try:
+            for rows, path in jobs:
+                export(self.arrangement, [self.arrangement.pages[r] for r in rows], path, append)
+        except Exception as e:  # noqa: BLE001 - reported to the user
+            QMessageBox.critical(self, tr("error_title"), tr("save_failed", error=e))
+            return
+        QMessageBox.information(self, self.windowTitle(), tr("exported", path=jobs[-1][1] if len(jobs) == 1
+                                                             else jobs[-1][1].parent))
+
+    def reject(self) -> None:
+        if self.arrangement.changed and QMessageBox.question(self, self.windowTitle(), tr("discard_changes")) \
+                != QMessageBox.StandardButton.Yes:
+            return
+        super().reject()

@@ -328,3 +328,81 @@ tool_failed:
 tool_no_gain:
   en: "No file was created: the result would not be smaller."
   it: "Nessun file creato: il risultato non sarebbe più piccolo."
+organize:
+  en: "Organize &Pages…"
+  it: "Organizza &pagine…"
+apply:
+  en: "Apply"
+  it: "Applica"
+more:
+  en: "More"
+  it: "Altro"
+insert_pages:
+  en: "&Insert Pages from File…"
+  it: "&Inserisci pagine da file…"
+insert_blank:
+  en: "Insert &Blank Page"
+  it: "Inserisci pagina &bianca"
+rotate_left:
+  en: "Rotate &Left"
+  it: "Ruota a &sinistra"
+rotate_right:
+  en: "Rotate &Right"
+  it: "Ruota a &destra"
+duplicate:
+  en: "D&uplicate"
+  it: "D&uplica"
+reverse_pages:
+  en: "Re&verse Order"
+  it: "In&verti ordine"
+cut:
+  en: "Cu&t"
+  it: "&Taglia"
+copy:
+  en: "&Copy"
+  it: "&Copia"
+paste_after:
+  en: "&Paste After"
+  it: "&Incolla dopo"
+paste_before:
+  en: "Paste Be&fore"
+  it: "Incolla &prima"
+export_pages:
+  en: "&Export Selection…"
+  it: "&Esporta selezione…"
+export_each:
+  en: "Export Each Page to Its Own File…"
+  it: "Esporta ogni pagina in un file separato…"
+export_exists:
+  en: "“{name}” already exists. Add the pages at its end, or replace it?"
+  it: "“{name}” esiste già. Aggiungere le pagine alla fine o sostituirlo?"
+export_append:
+  en: "Add to It"
+  it: "Aggiungi"
+export_replace:
+  en: "Replace"
+  it: "Sostituisci"
+exported:
+  en: "Pages exported to:\n{path}"
+  it: "Pagine esportate in:\n{path}"
+select_all:
+  en: "Select &All"
+  it: "Seleziona &tutto"
+select_odd:
+  en: "Select &Odd Pages"
+  it: "Seleziona pagine &dispari"
+select_even:
+  en: "Select E&ven Pages"
+  it: "Seleziona pagine &pari"
+select_invert:
+  en: "Invert Selection"
+  it: "Inverti selezione"
+insert_range:
+  en: "Pages of “{name}” to insert, out of {count} (e.g. 1-3,7):"
+  it: "Pagine di “{name}” da inserire, su {count} (es. 1-3,7):"
+bad_range:
+  en: "Enter page numbers between 1 and {count}, e.g. 1-3,7."
+  it: "Indica numeri di pagina tra 1 e {count}, es. 1-3,7."
+discard_changes:
+  en: "Discard the changes to the pages?"
+  it: "Annullare le modifiche alle pagine?"
