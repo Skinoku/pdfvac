@@ -316,3 +316,21 @@ def test_stacked_table_cells_are_separate_boxes():
     assert {"BORDESE Alessandro", "AUTINO Ruben", "PACOTTI Alex", "14:04", "17:42", "10:30"} <= set(texts)
     assert any(t.startswith("Widely") and t.endswith("stay together") for t in texts)
     assert any(t.split() == ["Two", "lines", "in", "one", "cell"] for t in texts)
+
+
+@pytest.mark.parametrize("align", ["center", "right"])
+def test_lines_that_do_not_start_at_the_left_stay_in_place(align):
+    src = _pdf()
+    font = pymupdf.Font("helv")
+    for i, text in enumerate(("Egr. Sig.", "ROSSI MARIO GIOVANNI", "CF: RSSMRA80A01L219X", "VIA GIUSEPPE GARIBALDI 104",
+                              "10073 CIRIE' (TO)")):
+        width = font.text_length(text, 10)
+        src[0].insert_text((300 - width * (0.5 if align == "center" else 1), 100 + 11.5 * i), text, fontsize=10)
+    doc = _open(src)
+    block = max(doc.blocks(0), key=lambda b: len(b.lines))
+    assert len(block.lines) >= 4
+    assert {p.align for p in block.paras} == {align} and not any(p.indent for p in block.paras)
+    before = {round(ln.baseline): ln.rect.x0 for b in doc.blocks(0) for ln in b.lines}
+    doc.replace_block(block, block.paras)
+    after = {round(ln.baseline): ln.rect.x0 for b in doc.blocks(0) for ln in b.lines}
+    assert after == pytest.approx(before, abs=1)

@@ -263,6 +263,8 @@ def _alignment(lines: list[TextLine], tol: float) -> str:
     left = _aligned(lefts[1:], tol) if len(lines) > 2 else abs(lefts[0] - lefts[1]) < tol
     full = max(rights[:-1]) - min(rights[:-1]) < tol and max(rights) - rights[-1] > -tol
     centers = [(a + b) / 2 for a, b in zip(lefts, rights)]
+    if max(centers) - min(centers) < 0.4 * tol and max(lefts) - min(lefts) > tol:
+        return "center"
     if left and full and len(lines) > 2:
         return "justify"
     if left:
@@ -310,7 +312,9 @@ def _build_block(pno: int, lines: list[TextLine], fonts: FontSet) -> TextBlock:
     size = statistics.median(sizes) if sizes else 11.0
     lefts = sorted(ln.rect.x0 for ln in lines)
     x0 = lefts[0]
-    if len(lines) >= 4 and lefts[len(lefts) // 4] - x0 >= 0.5 * size:
+    align = _alignment(lines, max(1.0, 0.5 * size))
+    from_left = align in ("left", "justify")
+    if from_left and len(lines) >= 4 and lefts[len(lefts) // 4] - x0 >= 0.5 * size:
         x0 = lefts[len(lefts) // 4]  # a stray mark OCR put in the margin
     x1 = max(ln.rect.x1 for ln in lines)
     pitches = [b.baseline - a.baseline for a, b in zip(lines, lines[1:])]
@@ -331,13 +335,14 @@ def _build_block(pno: int, lines: list[TextLine], fonts: FontSet) -> TextBlock:
             groups.append([])
         groups[-1].append(ln)
     normal = [b.baseline - a.baseline for g in groups for a, b in zip(g, g[1:])]
-    line_pitch = statistics.median(normal) if normal else pitch
+    line_pitch = statistics.median(normal) if normal else pitch if pitch <= 1.6 * size else 1.2 * size
     para_gaps = [groups[i + 1][0].baseline - groups[i][-1].baseline - line_pitch for i in range(len(groups) - 1)]
-    align = _alignment(lines, max(1.0, 0.5 * size))
     paras = []
     right = x1
     for g in groups:
-        indent = g[0].rect.x0 - x0 if g[0].rect.x0 - x0 > 0.5 else 0.0
+        g_align = _alignment(g, max(1.0, 0.5 * size)) if len(g) > 2 and from_left else align
+        # on centred and right-aligned text the distance from the left edge is no indent
+        indent = g[0].rect.x0 - x0 if g[0].rect.x0 - x0 > 0.5 and g_align in ("left", "justify") else 0.0
         spans: list[Span] = []
         for i, ln in enumerate(g):
             line_spans = [replace(s, stretch=round(ln.stretch, 2)) for s in ln.spans]
@@ -345,15 +350,20 @@ def _build_block(pno: int, lines: list[TextLine], fonts: FontSet) -> TextBlock:
             if line_spans[0].text.startswith(" "):
                 line_spans[0] = replace(line_spans[0], text=line_spans[0].text.lstrip())
             # until edited, each line keeps its break and every word its place (a scan's gaps are uneven)
-            line_spans, end = _fit_gaps(line_spans, ln.starts, x0 + (indent if i == 0 else 0.0), fonts)
-            right = max(right, end)
+            line_spans, end = _fit_gaps(line_spans, ln.starts,
+                                        x0 + (indent if i == 0 else 0.0) if from_left else ln.rect.x0, fonts)
+            # wide enough for every line as it is set
+            right = max(right, end if from_left else x0 + end - ln.rect.x0)
             if i:
                 spans[-1] = replace(spans[-1], text=spans[-1].text + BREAK)
             spans += line_spans
-        g_align = _alignment(g, max(1.0, 0.5 * size)) if len(g) > 2 else align
         paras.append(Para(_merge_spans(spans), g_align if len(g) > 1 or g_align != "justify" else "left", indent))
-    frame = Frame(x0=x0, width=right - x0 + 0.5, first_baseline=lines[0].baseline,
-                  leading=line_pitch / size if len(normal) else 1.2,
+    width = right - x0 + 0.5
+    if align == "center":
+        x0 = statistics.median((ln.rect.x0 + ln.rect.x1) / 2 for ln in lines) - width / 2
+    elif align == "right":
+        x0 = statistics.median(ln.rect.x1 for ln in lines) - width
+    frame = Frame(x0=x0, width=width, first_baseline=lines[0].baseline, leading=line_pitch / size,
                   para_gap=max(0.0, statistics.median(para_gaps)) if para_gaps else 0.0)
     rect = pymupdf.Rect(lines[0].rect)
     for ln in lines[1:]:
