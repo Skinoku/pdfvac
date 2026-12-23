@@ -7,7 +7,8 @@ import pytest
 from PIL import Image
 
 from pdfedit import clearscan
-from pdfedit.editor.content import placements
+from pdfedit.areas import pdf_to_view
+from pdfedit.content import erase_glyphs, placements, set_contents
 from pdfedit.editor.document import EditableDocument
 from pdfedit.editor.typeset import Frame, Para, Span
 from pdfedit.fonts import FontCatalog, _fc_rows
@@ -221,3 +222,67 @@ def test_copied_pages_keep_outline_metadata_and_links(tmp_path, rotation, crop):
     assert out.get_toc() == [[1, "One", 1], [2, "Three", 2]] and out.metadata["title"] == "Title"
     link, = out[0].get_links()
     assert link["page"] == 1 and max(abs(a - b) for a, b in zip(link["from"], src[0].get_links()[0]["from"])) < 0.1
+
+
+def test_editing_keeps_the_hidden_words_on_the_line():
+    src = _pdf()
+    font = pymupdf.Font("helv")
+    x = 72
+    for word, mode in (("Before ", 0), ("hidden ", 3), ("after", 0)):
+        src[0].insert_text((x, 100), word, render_mode=mode)
+        x += font.text_length(word, 11)
+    doc = _open(src)
+    for _ in range(2):  # and again, once the line has been rewritten
+        for block in list(doc.blocks(0)):
+            doc.replace_block(block, block.paras)
+        assert sorted(_words(doc)) == ["Before", "after", "hidden"]
+
+
+def test_hidden_words_survive_even_under_the_edited_line():
+    src = _pdf()
+    src[0].insert_text((72, 100), "Visible words", fontsize=12)
+    src[0].insert_text((80, 103), "Hidden", fontsize=16, render_mode=3)
+    doc = _open(src)
+    before = doc.doc[0].search_for("Hidden")[0]
+    doc.replace_block(doc.blocks(0)[0], _para(doc, "Edited"))
+    assert sorted(_words(doc)) == ["Edited", "Hidden"]
+    assert doc.doc[0].search_for("Hidden")[0] == before
+    doc.undo()
+    assert sorted(_words(doc)) == ["Hidden", "Visible", "words"]
+
+
+def _origins(page):
+    return {c["c"]: c["origin"] for b in page.get_text("rawdict", flags=0)["blocks"] for ln in b["lines"]
+            for s in ln["spans"] for c in s["chars"] if c["c"] != " "}
+
+
+@pytest.mark.parametrize("ops, gone", [
+    ("1 0 0 1 72 700 Tm (ABCDE) Tj (FG) Tj", "BC"),
+    ("50 Tz 1 0 0 1 72 700 Tm [(AB) -500 (CD) 100 (E)] TJ [-300 (F)] TJ", "BD"),
+    ("150 Tz 3 Tc 5 Tw 1 0 0 1 72 700 Tm [(A B) -500 (\\103 D)] TJ 0 -20 TD (EF) Tj T* (G) Tj", "AE"),
+    ("14 TL 72 700 Td (AB) Tj (CD) ' 2 1 (EF) \" 5 -20 TD <4748> Tj T* (I\\)J) Tj", "BCEG"),
+    ("14 TL 72 700 Td (AB) ' (C) ' (D) '", "AB"),
+    ("4 Ts 0 1 -1 0 300 400 Tm (ABC) Tj 0 Ts (D) Tj 20 0 Td (E) Tj", "AD"),
+    ("72 700 Td (AB) Tj 0 -20 Td (C) Tj ET Q q 2 0 0 2 10 10 cm BT /helv 9 Tf 50 200 Td (DEF) Tj", "ADE"),
+])
+def test_erasing_moves_nothing_else(ops, gone):
+    doc = _pdf()
+    page = doc[0]
+    page.insert_font(fontname="helv")
+    set_contents(page, f"q BT /helv 20 Tf {ops} ET Q".encode())
+    before = _origins(page)
+    points = [pymupdf.Point(before[c]) for c in gone]
+    assert erase_glyphs(page, lambda g: any(abs(g.origin - p) < 0.01 for p in points), pdf_to_view(page, 0))
+    after = _origins(page)
+    assert set(after) == set(before) - set(gone)
+    assert all(abs(pymupdf.Point(after[c]) - pymupdf.Point(before[c])) < 0.01 for c in after)
+
+
+def test_text_inside_a_form_is_still_erased():
+    form = _pdf(["Letterhead"])
+    src = _pdf()
+    src[0].show_pdf_page(src[0].rect, form, 0)
+    src[0].insert_text((72, 400), "Body")
+    doc = _open(src)
+    doc.replace_block(next(b for b in doc.blocks(0) if b.text == "Letterhead"), _para(doc, "Changed"))
+    assert sorted(_words(doc)) == ["Body", "Changed"]

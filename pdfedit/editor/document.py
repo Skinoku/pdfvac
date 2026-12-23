@@ -13,10 +13,10 @@ from PIL import Image, ImageOps
 
 from ..areas import pdf_to_view
 from ..arrange import PageRef, apply, replace_file
+from ..content import glyphs_at, moved, placements, set_contents
 from ..fonts import FontCatalog, FontFace, metrics
 from ..recreate import PREFIX, load_face
 from ..writer import FontSet, erase_text, resources_dict
-from .content import moved, placements
 from .typeset import BREAK, Frame, Para, Span, flatten, typeset
 
 _SUBSET = re.compile(r"^[A-Z]{6}\+")
@@ -30,6 +30,7 @@ class TextLine:
     spans: list[Span]
     stretch: float = 1.0
     starts: list[float] = field(default_factory=list)  # x of every word but the first
+    origins: list[tuple[float, float]] = field(default_factory=list)  # of every character
 
 
 @dataclass
@@ -450,7 +451,8 @@ class EditableDocument:
         rect = pymupdf.Rect(visible[0]["bbox"])
         for s in visible[1:]:
             rect |= s["bbox"]
-        return TextLine(rect, visible[0]["origin"][1], _merge_spans(spans), _stretch(visible, spans), starts)
+        return TextLine(rect, visible[0]["origin"][1], _merge_spans(spans), _stretch(visible, spans), starts,
+                        [c["origin"] for s in visible for c in s["chars"]])
 
     # --- rendering -----------------------------------------------------------------------
 
@@ -662,9 +664,7 @@ def _load_image(path: str | Path) -> tuple[bytes, float, float]:
 def _patch_do(doc: pymupdf.Document, img: ImageRef, rect: pymupdf.Rect | None) -> None:
     """Rewrites one placement of an image on its page only (other pages may share it)."""
     page = doc[img.page]
-    page.clean_contents()
-    xref = page.get_contents()[0]
-    data = doc.xref_stream(xref)
+    data = page.read_contents()
     hits = placements(data, img.names)
     if img.occurrence >= len(hits):
         raise ValueError("image is not drawn directly by the page")
@@ -677,7 +677,7 @@ def _patch_do(doc: pymupdf.Document, img: ImageRef, rect: pymupdf.Rect | None) -
                            rect.x0 - old.x0 * rect.width / old.width, rect.y0 - old.y0 * rect.height / old.height)
         view = pdf_to_view(page, 0)
         data = moved(data, hit, view * r * ~view)
-    doc.update_stream(xref, data)
+    set_contents(page, data)
 
 
 def _drawn_by_page(page: pymupdf.Page, names: tuple[str, ...], infos: list[dict]) -> list[dict | None]:
@@ -728,4 +728,6 @@ def _erase_lines(page: pymupdf.Page, block: TextBlock) -> None:
         r = pymupdf.Rect(ln.rect)
         h = r.height
         bands.append(pymupdf.Rect(r.x0 + 0.3, r.y0 + 0.35 * h, r.x1 - 0.3, r.y1 - 0.35 * h) * back)
-    erase_text(page, bands)
+    # invisible text belongs to words kept as images: it stays, even where it overlaps the line
+    own = glyphs_at(pymupdf.Point(o) * back for ln in block.lines for o in ln.origins)
+    erase_text(page, lambda g: g.visible and own(g), bands)

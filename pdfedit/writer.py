@@ -7,6 +7,8 @@ import re
 import unicodedata
 import zlib
 from dataclasses import dataclass, field, replace
+from itertools import islice
+from typing import Callable
 
 import pymupdf
 import uharfbuzz as hb
@@ -14,6 +16,7 @@ from fontTools import subset
 from fontTools.ttLib import TTFont
 
 from .areas import PageAreas, convert, pdf_to_view, text_centre, visible_box
+from .content import Glyph, erase_glyphs, glyphs_at, matrix
 from .erase import erase_converted
 from .fonts import FontCatalog, FontFace, files_covering, font_file, hb_font, metrics
 from .model import Figure, Line, PageLayout, Word
@@ -258,10 +261,6 @@ def _entries(names: dict[str, str]) -> str:
     return " ".join(f"/{n} {v}" for n, v in names.items())
 
 
-def _matrix(m: pymupdf.Matrix) -> str:
-    return " ".join(f"{v:.6f}".rstrip("0").rstrip(".") for v in m)
-
-
 def _surround(doc: pymupdf.Document, page: pymupdf.Page, before: str, after: str) -> None:
     page.wrap_contents()
     refs = [_new_stream(doc, "<< >>", before.encode()), *page.get_contents(), _new_stream(doc, "<< >>", after.encode())]
@@ -275,7 +274,7 @@ def _upright(doc: pymupdf.Document, page: pymupdf.Page, areas: PageAreas) -> Pag
     w, h = page.rect.width, page.rect.height
     m = pdf_to_view(page) * pymupdf.Matrix(1, 0, 0, -1, 0, h)
     x0, y0, x1, y1 = visible_box(page)
-    _surround(doc, page, f"q {_matrix(m)} cm {_num(x0)} {_num(y0)} {_num(x1 - x0)} {_num(y1 - y0)} re W n", "Q")
+    _surround(doc, page, f"q {matrix(m)} cm {_num(x0)} {_num(y0)} {_num(x1 - x0)} {_num(y1 - y0)} re W n", "Q")
     for key in ("MediaBox", "CropBox"):
         doc.xref_set_key(page.xref, key, f"[0 0 {_num(w)} {_num(h)}]")
     for key in ("BleedBox", "TrimBox", "ArtBox", "UserUnit"):
@@ -299,8 +298,11 @@ def _except_inside(layout: PageLayout, px: float, w: float, h: float, m: pymupdf
     return " ".join(out) + " W* n"
 
 
-def erase_text(page: pymupdf.Page, bands: list[pymupdf.Rect]) -> None:
-    """Removes the glyphs the bands meet, and nothing else."""
+def erase_text(page: pymupdf.Page, chosen: Callable[[Glyph], bool], bands: list[pymupdf.Rect]) -> None:
+    """Removes the chosen glyphs; the bands meet them, and as little else as possible."""
+    if erase_glyphs(page, chosen, pdf_to_view(page, 0)):
+        return
+    # MuPDF can always do it, but it moves what follows in the same string and in stretched text
     doc = page.parent
     # MuPDF would also apply the redactions already marked on the page, and drop the links it meets
     kind, annots = doc.xref_get_key(page.xref, "Annots")
@@ -324,20 +326,25 @@ def erase_text(page: pymupdf.Page, bands: list[pymupdf.Rect]) -> None:
 
 def _remove_text(page: pymupdf.Page, areas: PageAreas) -> None:
     """Drops the page's own words, such as an old OCR layer, from the included areas."""
-    bands = []
+    bands, origins = [], []
     flags = pymupdf.TEXTFLAGS_WORDS
-    upright = {(b["number"], i): abs(ln["dir"][0]) > abs(ln["dir"][1])
-               for b in page.get_text("dict", flags=flags)["blocks"] for i, ln in enumerate(b.get("lines", []))}
+    lines = {(b["number"], i): ln for b in page.get_text("rawdict", flags=flags)["blocks"]
+             for i, ln in enumerate(b.get("lines", []))}
+    upright = {k: abs(ln["dir"][0]) > abs(ln["dir"][1]) for k, ln in lines.items()}
+    # a word's characters, by position: the boxes of an old OCR layer's words often overlap
+    chars = {k: iter([c for s in ln["spans"] for c in s["chars"] if not c["c"].isspace()]) for k, ln in lines.items()}
     for w in page.get_text("words", flags=flags):
+        own = list(islice(chars[w[5], w[6]], len(w[4])))
         if not areas.included(*text_centre(w[:4], page)):
             continue
+        origins += [c["origin"] for c in own]
         r = pymupdf.Rect(w[:4])
         # a thin band through the word never touches its neighbours
         dx, dy = (0.02, 0.35) if upright.get((w[5], w[6]), True) else (0.35, 0.02)
         dx, dy = dx * r.width, dy * r.height
         bands.append(pymupdf.Rect(r.x0 + dx, r.y0 + dy, r.x1 - dx, r.y1 - dy))
     if bands:
-        erase_text(page, bands)
+        erase_text(page, glyphs_at(origins), bands)
 
 
 @dataclass
@@ -468,7 +475,7 @@ class PdfBuilder:
         W, H = (h, w) if out.turns % 2 else (w, h)
         unturn = [pymupdf.Matrix(1, 1), pymupdf.Matrix(0, -1, 1, 0, 0, h), pymupdf.Matrix(-1, 0, 0, -1, w, h),
                   pymupdf.Matrix(0, 1, -1, 0, w, 0)][out.turns]
-        place = f"q {_matrix(pymupdf.Matrix(1, 0, 0, -1, 0, H) * unturn * to_pdf)} cm"
+        place = f"q {matrix(pymupdf.Matrix(1, 0, 0, -1, 0, H) * unturn * to_pdf)} cm"
         # marked content of the source keeps its numbers: they must not point at our structure
         first = max((int(n) for n in re.findall(rb"/MCID\s+(\d+)", page.read_contents())), default=-1) + 1
 

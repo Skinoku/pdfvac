@@ -246,4 +246,5 @@ def test_words_kept_as_image_are_not_edited_away():
     assert b.text == "Nome Rossi"
     doc.replace_block(b, _restyled(b, "Nome Bianchi"))
     assert len(doc.images(0)) == 1
-    assert "Mario" not in doc.doc[0].get_text()  # erased with its line, the image keeps the word
+    assert "Mario" in doc.doc[0].get_text()  # still found by a search, where the image shows it
+    assert "Rossi" not in doc.doc[0].get_text()
