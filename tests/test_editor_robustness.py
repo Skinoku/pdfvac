@@ -300,3 +300,19 @@ def test_a_title_is_apart_from_the_smaller_text_above_it():
     after = next(b for b in doc.blocks(0) if b.text.startswith("The following"))
     assert after.text == title.text and after.frame.x0 == pytest.approx(title.frame.x0, abs=0.5)
     assert after.frame.first_baseline == pytest.approx(title.frame.first_baseline, abs=0.1)
+
+
+def test_stacked_table_cells_are_separate_boxes():
+    src = _pdf()
+    for i, row in enumerate((("BORDESE Alessandro", "14:04"), ("AUTINO Ruben", "17:42"), ("PACOTTI Alex", "10:30"))):
+        for x, text in zip((72, 300), row):
+            src[0].insert_text((x, 100 + 13.4 * i), text, fontsize=9)
+    for i, text in enumerate(("Widely spaced lines of a paragraph", "that has nothing beside it", "stay together")):
+        src[0].insert_text((72, 300 + 13.4 * i), text, fontsize=9)
+    for i, text in enumerate(("Two lines", "in one cell")):
+        src[0].insert_text((72, 400 + 11 * i), text, fontsize=9)
+        src[0].insert_text((300, 400 + 11 * i), "beside", fontsize=9)
+    texts = [b.text for b in _open(src).blocks(0)]
+    assert {"BORDESE Alessandro", "AUTINO Ruben", "PACOTTI Alex", "14:04", "17:42", "10:30"} <= set(texts)
+    assert any(t.startswith("Widely") and t.endswith("stay together") for t in texts)
+    assert any(t.split() == ["Two", "lines", "in", "one", "cell"] for t in texts)

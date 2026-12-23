@@ -5,6 +5,7 @@ import contextlib
 import io
 import re
 import statistics
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -212,6 +213,26 @@ def _same_size(lines: list[TextLine]) -> list[list[TextLine]]:
             out.append([])
         out[-1].append(ln)
         last = size
+    return out
+
+
+def _cells(stacks: list[list[TextLine]]) -> list[list[TextLine]]:
+    """Cuts the columns of a table into cells: narrow lines, far apart, with other text on their rows."""
+    rows = sorted(ln.baseline for lines in stacks for ln in lines)
+
+    def beside(ln: TextLine) -> bool:
+        near = 0.35 * ln.spans[0].size
+        return bisect_right(rows, ln.baseline + near) - bisect_left(rows, ln.baseline - near) > 1
+
+    out = []
+    for lines in stacks:
+        cut = [0]
+        for i, (a, b) in enumerate(zip(lines, lines[1:]), 1):
+            size = max(a.spans[0].size, b.spans[0].size)
+            if b.baseline - a.baseline > 1.45 * size and max(a.rect.width, b.rect.width) < 15 * size \
+                    and (beside(a) or beside(b)):
+                cut.append(i)
+        out += [lines[i:j] for i, j in zip(cut, [*cut[1:], len(lines)]) if i < j]
     return out
 
 
@@ -424,14 +445,13 @@ class EditableDocument:
         return out
 
     def _text_blocks(self, pno: int, content: list[dict]) -> list[TextBlock]:
-        out = []
+        stacks = []
         for group, tagged in _text_groups(content):
             raw = [[ln for ln in b["lines"] if _editable(ln)] for b in group]
             rows = _rows([ln for r in raw for ln in r]) if tagged else None
             for col in [rows] if rows else [c for r in raw for c in _columns(r)]:
-                for lines in _same_size([ln for ln in map(self._line, col) if ln]):
-                    out.append(_build_block(pno, lines, self._measure))
-        return out
+                stacks += _same_size([ln for ln in map(self._line, col) if ln])
+        return [_build_block(pno, lines, self._measure) for lines in _cells(stacks)]
 
     def _line(self, ln: dict) -> TextLine | None:
         # invisible text sits on words kept as scanned images (ClearScan's handwriting, an OCR layer):
