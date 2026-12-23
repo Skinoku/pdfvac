@@ -351,14 +351,23 @@ def _paragraph_family(ps: list[Sample], catalog: FontCatalog, ranking: list[str]
                + drift * (fam != ranking[0]))
 
 
-def _centres(w: Word) -> list[tuple[float, float]]:
-    """(x in the scan, distance from the pen origin at CANON px) of the measured letters' ink centroids."""
+def _centres(w: Word) -> list[tuple[float, float, int]]:
+    """(x in the scan, distance from the pen origin at CANON px) of the measured letters' ink centroids, and their index."""
     pen, at = 0.0, []
     for ch in w.text:
         cov, x0, _, adv = _glyph(w.face, ch)
         at.append(None if cov is None else pen + x0 + float((cov.sum(axis=0) @ np.arange(cov.shape[1])) / cov.sum()))
         pen += adv
-    return [(x, at[i]) for i, x in w.anchors if at[i] is not None] or [(w.ink[0], 0.0)]
+    return [(x, at[i], i) for i, x in w.anchors if at[i] is not None] or [(w.ink[0], 0.0, 0)]
+
+
+def _tracking(w: Word, width: float, size: float) -> float:
+    """One scale fits the line, not each word: what is left would eat the spaces between them."""
+    miss = w.ink[2] - w.ink[0] - width
+    if w.suspect or len(w.text) < 2 or abs(miss) < 0.03 * width:
+        return 0.0
+    # more room is seldom needed: stains and touching strokes widen the ink too
+    return min(0.02 * size, max(-0.08 * size, miss / (len(w.text) - 1)))
 
 
 def place_line(ln: Line) -> None:
@@ -382,7 +391,8 @@ def place_line(ln: Line) -> None:
     hs = statistics.median(ratios) if ratios else 1.0
     ln.hscale = 1.0 if abs(hs - 1) < 0.03 else min(1.25, max(0.8, hs))
     for w, g in placed:
+        w.tracking = _tracking(w, g.cov.shape[1] * k * ln.hscale, ln.size_px)
         w.origin_x = w.ink[0] - g.left * k * ln.hscale
         if w.face.recreated and w.anchors:
             # its hairlines may be fainter in the scan than the ink threshold: trust the letters' centres
-            w.origin_x = statistics.median(x - c * k * ln.hscale for x, c in _centres(w))
+            w.origin_x = statistics.median(x - c * k * ln.hscale - i * w.tracking for x, c, i in _centres(w))

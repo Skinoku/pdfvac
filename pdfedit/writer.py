@@ -507,11 +507,13 @@ class PdfBuilder:
                     gap = (w.origin_x * s - pen) / unit
                     items.append(_num(-gap))
                     pen = w.origin_x * s
-                for gid, adv in zip(sh.gids, sh.advances):
+                for i, (gid, adv) in enumerate(zip(sh.gids, sh.advances)):
                     g = ef.remap[gid]
                     items.append(f"<{g:04X}>")
                     width = ef.widths[g]
                     kern = adv * 1000 / upem - width
+                    if i < len(sh.gids) - 1:
+                        kern += w.tracking * s / unit
                     if abs(kern) >= 0.5:
                         items.append(_num(-kern))
                     else:

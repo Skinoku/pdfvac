@@ -66,3 +66,10 @@ def test_rows_of_a_cell_are_not_joined_by_the_cell_beside_it():
     pars = rebuild([Paragraph([Line(words, (0, 0, 480, 70), baseline=30)], (0, 0, 480, 70))], [])
     lines = [[w.text for w in ln.words] for p in pars for ln in p.lines]
     assert sorted(lines) == [["30"], ["C.S."], ["Functional"]]
+
+
+def test_a_piece_of_the_rule_between_cells_does_not_join_them():
+    words = [Word("4", (0, 0, 20, 30), 95), Word("days", (80, 0, 160, 30), 95), Word("I", (190, 10, 192, 40), 60),
+             Word("NAV", (320, 22, 400, 52), 95)]
+    parts = split_line(Line(words, (0, 0, 400, 52)))
+    assert [[w.text for w in p.words] for p in parts] == [["4", "days", "I"], ["NAV"]]

@@ -25,13 +25,17 @@ def split_line(ln: Line) -> list[Line]:
     typical = statistics.median(gaps)
     limit = max(2.0 * h, 4.0 * max(typical, 1))
     parts, cur = [], [words[0]]
+    solid = words[0]
     for gap, w in zip(gaps, words[1:]):
         # in a table the typical gap is itself a gutter, and the cells beside it may sit between two rows
-        staggered = abs(sum(w.box[1::2]) - sum(cur[-1].box[1::2])) / 2 > 0.4 * h
-        if gap > limit or staggered and gap > 2.0 * h:
+        staggered = abs(sum(w.box[1::2]) - sum(solid.box[1::2])) / 2 > 0.4 * h
+        bar = w.box[2] - w.box[0] < 0.15 * h  # a piece of the rule between two cells
+        if gap > limit or staggered and not bar and w.box[0] - solid.box[2] > 2.0 * h:
             parts.append(cur)
             cur = []
         cur.append(w)
+        if not bar:
+            solid = w
     parts.append(cur)
     if len(parts) == 1:
         return [ln]

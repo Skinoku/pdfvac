@@ -254,6 +254,15 @@ def test_lines_kept_until_the_paragraph_is_edited(win, app):
     assert doc.toRawText() == original
 
 
+def test_undo_and_zoom_buttons_show_only_their_icon(win):
+    from PySide6.QtWidgets import QToolBar
+    bar = win.findChild(QToolBar, "main")
+    for action in (win.a_undo, win.a_redo, win.a_zoom_in, win.a_zoom_out):
+        button = bar.widgetForAction(action)
+        assert button.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly
+        assert button.toolTip()  # still says what it does
+
+
 def test_clearscan_button_offers_handwriting_choice(win):
     from PySide6.QtWidgets import QToolButton
     button = next(b for b in win.findChildren(QToolButton) if b.defaultAction() is win.a_clearscan)

@@ -159,6 +159,8 @@ class MainWindow(QMainWindow):
         button.setMenu(self.handwriting_menu)
         button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.addToolBar(main)
+        for action in (self.a_undo, self.a_redo, self.a_zoom_out, self.a_zoom_in):
+            main.widgetForAction(action).setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
 
         fmt = QToolBar("format", self)
         fmt.setObjectName("format")

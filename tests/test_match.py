@@ -62,3 +62,21 @@ def test_a_slant_needs_evidence(monkeypatch):
         monkeypatch.setattr(match, "score", score)
         match.assign([Paragraph([line], line.box)], {id(words[0]): sample}, cat, 300)
         assert words[0].face.italic == italic
+
+
+@pytest.mark.parametrize("scanned, tracking", [(1.0, 0), (1.01, 0), (0.9, -1), (1.1, 1)])
+def test_words_keep_their_scanned_width(scanned, tracking):
+    cat = FontCatalog.system()
+    face, texts = cat.face(cat.families[0], False, False), ["budget", "yearly", "report"]
+    words, x = [], 0
+    for i, text in enumerate(texts):
+        width = match.canon(face, text).cov.shape[1] * (scanned if i == 2 else 1)
+        words.append(Word(text, (x, 0, x + 1, 40), 95, ink=(x, 0, x + round(width), 40), face=face))
+        x += 400
+    line = Line(words, (0, 0, x, 40), size_px=match.CANON)
+    match.place_line(line)
+    assert [w.tracking for w in words[:2]] == [0, 0]
+    assert np.sign(words[2].tracking) == tracking
+    if scanned == 0.9:
+        g = match.canon(face, "report")
+        assert g.cov.shape[1] + 5 * words[2].tracking == pytest.approx(words[2].ink[2] - words[2].ink[0])

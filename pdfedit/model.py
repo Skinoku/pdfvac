@@ -22,6 +22,7 @@ class Word:
     face: FontFace | None = None
     color: RGB = (0, 0, 0)
     origin_x: float = 0.0  # pen position of the first glyph
+    tracking: float = 0.0  # px added between letters, so that the word is as wide as in the scan
     suspect: bool = False  # kept as image, emitted as invisible text
     anchors: list[tuple[int, float]] = field(default_factory=list)  # (character index, x of its ink centroid)
 
