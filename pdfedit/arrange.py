@@ -4,6 +4,7 @@ The set of operations follows PDF Arranger (https://github.com/pdfarranger/pdfar
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, replace
 from itertools import groupby
 from pathlib import Path
@@ -178,10 +179,20 @@ def export(arrangement: Arrangement, refs: list[PageRef], path: Path, append: bo
 
 
 def _write(doc: pymupdf.Document, path: Path) -> None:
-    data = doc.tobytes(garbage=4, deflate=True, use_objstms=1)
-    partial = path.with_name(f".{path.name}.part")
+    replace_file(path, doc.tobytes(garbage=4, deflate=True, use_objstms=1))
+
+
+def replace_file(path: Path, data: bytes) -> None:
+    """Writes the file all at once, keeping its permissions and any symbolic link to it."""
+    path = path.resolve()
+    partial = path.with_name(f".{path.name[:100]}.{os.getpid()}.part")
+    mode = path.stat().st_mode & 0o777 if path.exists() else None
     try:
-        partial.write_bytes(data)
+        # created with the final permissions: a private file is never readable, not even while it is written
+        with open(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666 if mode is None else mode), "wb") as f:
+            f.write(data)
+        if mode is not None:
+            partial.chmod(mode)
         partial.replace(path)
     except BaseException:
         partial.unlink(missing_ok=True)

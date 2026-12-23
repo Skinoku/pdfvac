@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import logging
 import re
+import unicodedata
 import zlib
 from dataclasses import dataclass, field, replace
 
@@ -14,7 +15,7 @@ from fontTools.ttLib import TTFont
 
 from .areas import PageAreas, convert, pdf_to_view, text_centre, visible_box
 from .erase import erase_converted
-from .fonts import FontCatalog, FontFace, font_file, hb_font, metrics
+from .fonts import FontCatalog, FontFace, files_covering, font_file, hb_font, metrics
 from .model import Figure, Line, PageLayout, Word
 
 logging.getLogger("fontTools.subset").setLevel(logging.ERROR)
@@ -46,13 +47,17 @@ class FontSet:
     def __init__(self, catalog: FontCatalog):
         self.catalog = catalog
         self.fonts: dict[FontFace, EmbeddedFont] = {}
+        self.missing: set[str] = set()  # characters no installed font has
 
     def shape(self, face: FontFace, text: str) -> Shaped:
         text = text.translate(_LIGATURES)
-        for f in [face, *self._fallbacks(face)]:
-            shaped = self._shape(f, text)
-            if shaped:
-                return shaped
+        for candidates in (lambda: [face, *self._fallbacks(face)], lambda: self._covering(face, text)):
+            for f in candidates():
+                if shaped := self._shape(f, text):
+                    return shaped
+        font = hb_font(*font_file(face))
+        self.missing |= {c for c in text if unicodedata.category(c) not in ("Cc", "Cf", "Zs", "Zl", "Zp")
+                         and not font.get_nominal_glyph(ord(c))}
         return self._shape(face, text, allow_missing=True)
 
     def space(self, face: FontFace) -> int:
@@ -63,6 +68,13 @@ class FontSet:
         fams = [f for f in ("Arial", "Liberation Sans", "DejaVu Sans", "Noto Sans", "Noto Serif")
                 if f in self.catalog.families and f != face.family]
         return [self.catalog.face(f, face.bold, face.italic) for f in fams]
+
+    def _covering(self, face: FontFace, text: str) -> list[FontFace]:
+        chars = "".join(sorted({c for c in text if unicodedata.category(c)[0] not in "CZ"}))
+        files = files_covering(chars) if chars else frozenset()
+        return sorted((f for f in self.catalog.faces if f.path in files),
+                      key=lambda f: ((f.bold, f.italic) != (face.bold, face.italic), f.monospace != face.monospace,
+                                     len(f.family), f.family))[:5]
 
     def _shape(self, face: FontFace, text: str, allow_missing: bool = False) -> Shaped | None:
         buf = hb.Buffer()
@@ -75,9 +87,9 @@ class FontSet:
         ef = self.fonts.get(face)
         if ef is None:
             ef = self.fonts[face] = EmbeddedFont(face, f"F{len(self.fonts) + 1}")
-        clusters = [i.cluster for i in infos] + [len(text)]
-        for k, info in enumerate(infos):
-            nxt = min((c for c in clusters[k + 1:] if c > info.cluster), default=len(text))
+        clusters = {i.cluster for i in infos}  # in descending order in right-to-left text
+        for info in infos:
+            nxt = min((c for c in clusters if c > info.cluster), default=len(text))
             ef.to_unicode.setdefault(info.codepoint, text[info.cluster:nxt])
         return Shaped(face, [i.codepoint for i in infos], [p.x_advance for p in pos])
 
@@ -287,9 +299,32 @@ def _except_inside(layout: PageLayout, px: float, w: float, h: float, m: pymupdf
     return " ".join(out) + " W* n"
 
 
+def erase_text(page: pymupdf.Page, bands: list[pymupdf.Rect]) -> None:
+    """Removes the glyphs the bands meet, and nothing else."""
+    doc = page.parent
+    # MuPDF would also apply the redactions already marked on the page, and drop the links it meets
+    kind, annots = doc.xref_get_key(page.xref, "Annots")
+    shared = int(annots.split()[0]) if kind == "xref" else 0
+    listed = doc.xref_object(shared, compressed=True) if shared else annots
+    marks = [x for x in map(int, re.findall(r"(\d+) 0 R", listed)) if doc.xref_get_key(x, "Subtype")[1] == "/Redact"]
+    for x in marks:
+        doc.xref_set_key(x, "Subtype", "/Square")
+    try:
+        for r in bands:
+            page.add_redact_annot(r)
+        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                              text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+    finally:
+        for x in marks:
+            doc.xref_set_key(x, "Subtype", "/Redact")
+        if shared:
+            doc.update_object(shared, listed)
+        doc.xref_set_key(page.xref, "Annots", annots)
+
+
 def _remove_text(page: pymupdf.Page, areas: PageAreas) -> None:
     """Drops the page's own words, such as an old OCR layer, from the included areas."""
-    found = False
+    bands = []
     flags = pymupdf.TEXTFLAGS_WORDS
     upright = {(b["number"], i): abs(ln["dir"][0]) > abs(ln["dir"][1])
                for b in page.get_text("dict", flags=flags)["blocks"] for i, ln in enumerate(b.get("lines", []))}
@@ -300,11 +335,9 @@ def _remove_text(page: pymupdf.Page, areas: PageAreas) -> None:
         # a thin band through the word never touches its neighbours
         dx, dy = (0.02, 0.35) if upright.get((w[5], w[6]), True) else (0.35, 0.02)
         dx, dy = dx * r.width, dy * r.height
-        page.add_redact_annot(pymupdf.Rect(r.x0 + dx, r.y0 + dy, r.x1 - dx, r.y1 - dy))
-        found = True
-    if found:
-        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
-                              text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+        bands.append(pymupdf.Rect(r.x0 + dx, r.y0 + dy, r.x1 - dx, r.y1 - dy))
+    if bands:
+        erase_text(page, bands)
 
 
 @dataclass
@@ -321,6 +354,7 @@ class PdfBuilder:
         self.fonts = FontSet(catalog)
         self.lang = LANGS.get(lang.split("+")[0], "")
         self._pages: list[_Output] = []
+        self._source: tuple[pymupdf.Document, list[int], list[int]] | None = None
 
     def _shape_words(self, layout: PageLayout) -> dict[int, Shaped]:
         shaped = {id(w): self.fonts.shape(w.face, w.text)
@@ -341,6 +375,49 @@ class PdfBuilder:
         """The source page, with its included areas replaced by the layout."""
         self.doc.insert_pdf(src, from_page=pno, to_page=pno)
         self._pages.append(_Output(layout, self._shape_words(layout), areas, turns))
+
+    def carry_over(self, src: pymupdf.Document, pages: list[int], turns: list[int]) -> None:
+        """Keeps the source's metadata, outline and links. pages: the source page of each page added,
+        turns: the clockwise quarter-turns it was given."""
+        self._source = src, pages, turns
+
+    def _restore_navigation(self) -> None:
+        src, pages, turns = self._source
+        self.doc.set_metadata(src.metadata)
+        new = {p: i for i, p in reversed(list(enumerate(pages)))}
+        toc: list[list] = []
+        for level, title, page, dest in src.get_toc(simple=False):
+            if page - 1 in new:
+                dest = {"kind": pymupdf.LINK_GOTO, "to": dest.get("to") or pymupdf.Point(0, 0),
+                        **{k: dest[k] for k in ("zoom", "collapse", "color", "bold", "italic") if k in dest}}
+                page = new[page - 1] + 1
+            elif dest.get("kind") == pymupdf.LINK_URI:
+                dest = {k: v for k, v in dest.items() if k != "xref"}
+            else:
+                continue
+            toc.append([min(level, toc[-1][0] + 1 if toc else 1), title, page, dest])  # its parent may be gone
+        if toc:
+            self.doc.set_toc(toc)
+        for i, (p, out) in enumerate(zip(pages, self._pages)):
+            copied = out.layout is None or out.areas is not None
+            w, h = src[p].rect.width, src[p].rect.height
+            turn = [pymupdf.Matrix(1, 1), pymupdf.Matrix(0, 1, -1, 0, h, 0), pymupdf.Matrix(-1, 0, 0, -1, w, h),
+                    pymupdf.Matrix(0, -1, 1, 0, 0, w)][0 if copied else turns[i]]
+            page = self.doc[i]
+            # links are read as displayed, but written through a matrix that ignores rotation
+            turn *= ~pdf_to_view(page) * page.transformation_matrix
+            for link in src[p].get_links():
+                target = link.get("page", -1)
+                if link["kind"] in (pymupdf.LINK_GOTO, pymupdf.LINK_NAMED):
+                    # insert_pdf copies the links that stay inside the page
+                    if not isinstance(target, int) or target not in new or copied and target == p:
+                        continue
+                    to = link.get("to")
+                    link = {"kind": pymupdf.LINK_GOTO, "from": link["from"], "page": new[target],
+                            "to": to if isinstance(to, pymupdf.Point) else pymupdf.Point(0, 0)}
+                elif copied:
+                    continue
+                page.insert_link({**link, "from": link["from"] * turn})
 
     def save(self, path: str) -> None:
         self.fonts.embed(self.doc)
@@ -377,6 +454,8 @@ class PdfBuilder:
         self.doc.xref_set_key(cat, "MarkInfo", "<< /Marked true >>")
         if self.lang:
             self.doc.xref_set_key(cat, "Lang", f"({self.lang})")
+        if self._source:
+            self._restore_navigation()
         self.doc.save(path, garbage=4, deflate=True, use_objstms=1)
 
     def _overlay(self, page: pymupdf.Page, out: _Output, struct_doc: int) -> tuple[list[str], list[int]]:

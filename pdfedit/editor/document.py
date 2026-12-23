@@ -3,21 +3,21 @@ from __future__ import annotations
 
 import contextlib
 import io
-import os
 import re
 import statistics
-import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pymupdf
 from PIL import Image, ImageOps
 
-from ..arrange import PageRef, apply
+from ..areas import pdf_to_view
+from ..arrange import PageRef, apply, replace_file
 from ..fonts import FontCatalog, FontFace, metrics
 from ..recreate import PREFIX, load_face
-from ..writer import FontSet, resources_dict
-from .typeset import BREAK, Frame, Para, Span, flatten, typeset, unrotated_transform
+from ..writer import FontSet, erase_text, resources_dict
+from .content import moved, placements
+from .typeset import BREAK, Frame, Para, Span, flatten, typeset
 
 _SUBSET = re.compile(r"^[A-Z]{6}\+")
 _STYLE_WORDS = re.compile(r"(bold|italic|oblique|regular|roman|book|medium|semibold|black|light|mt|ps|std|pro)", re.I)
@@ -349,6 +349,8 @@ class EditableDocument:
         else:
             self.doc = pymupdf.open(source)
             self.path = Path(source)
+        if self.doc.needs_pass:
+            raise ValueError("password protected")
         if not self.doc.is_pdf:
             raise ValueError("not a PDF")
         self.name = name or (self.path.name if self.path else "untitled.pdf")
@@ -386,22 +388,30 @@ class EditableDocument:
             for it in page.get_images(full=True):
                 if it[9] == 0:
                     names[it[0]] = (*names.get(it[0], ()), it[7])
-            seen: dict[int, int] = {}
-            out = []
-            for info in page.get_image_info(xrefs=True):
-                xref = info.get("xref", 0)
-                if xref not in names:
-                    continue  # inline images and images inside forms can't be moved individually
-                n = seen.get(xref, 0)
-                seen[xref] = n + 1
-                out.append(ImageRef(pno, xref, names[xref], pymupdf.Rect(info["bbox"]), n))
-            self._images[pno] = out
+            infos = page.get_image_info(xrefs=True)
+            number: dict[int, int] = {}  # inline images and images inside forms can't be moved individually
+            for xref in {i["xref"] for i in infos if i.get("xref", 0) in names}:
+                own = _drawn_by_page(page, names[xref], [i for i in infos if i.get("xref") == xref])
+                number |= {id(i): n for n, i in enumerate(own) if i}
+            self._images[pno] = [ImageRef(pno, i["xref"], names[i["xref"]], pymupdf.Rect(i["bbox"]), number[id(i)])
+                                 for i in infos if id(i) in number]
         return self._images[pno]
 
     def _extract(self, pno: int) -> list[TextBlock]:
         flags = pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_MEDIABOX_CLIP | pymupdf.TEXT_COLLECT_STRUCTURE
+        page = self.doc[pno]
+        content = page.get_text("rawdict", flags=flags)["blocks"]
+        out = self._text_blocks(pno, content)
+        if page.rotation:
+            shown = self._text_blocks(pno, _turned(content, upright_transform(page)))
+            for b in shown:
+                b.frame.upright = True
+            out += shown
+        return out
+
+    def _text_blocks(self, pno: int, content: list[dict]) -> list[TextBlock]:
         out = []
-        for group, tagged in _text_groups(self.doc[pno].get_text("rawdict", flags=flags)["blocks"]):
+        for group, tagged in _text_groups(content):
             raw = [[ln for ln in b["lines"] if _editable(ln)] for b in group]
             rows = _rows([ln for r in raw for ln in r]) if tagged else None
             for col in [rows] if rows else [c for r in raw for c in _columns(r)]:
@@ -449,7 +459,7 @@ class EditableDocument:
             return self.doc[pno].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
         tmp = pymupdf.open()
         tmp.insert_pdf(self.doc, from_page=pno, to_page=pno)
-        _erase_lines(tmp[0], hide.lines)
+        _erase_lines(tmp[0], hide)
         return tmp[0].get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
 
     # --- editing -------------------------------------------------------------------------
@@ -459,7 +469,7 @@ class EditableDocument:
         frame = frame or block.frame
         with self._op("edit text", block.page):
             page = self.doc[block.page]
-            _erase_lines(page, block.lines)
+            _erase_lines(page, block)
             if any(p.text.strip() for p in paras):
                 typeset(self.doc, page, paras, frame, self.catalog)
 
@@ -481,7 +491,7 @@ class EditableDocument:
         x = min(max(center.x - w / 2, area.x0), area.x1 - w)
         y = min(max(center.y - h / 2, area.y0), area.y1 - h)
         # insert_image goes through transformation_matrix, which is off on rotated, cropped pages
-        rect = pymupdf.Rect(x, y, x + w, y + h) * ~unrotated_transform(page) * page.transformation_matrix
+        rect = pymupdf.Rect(x, y, x + w, y + h) * ~pdf_to_view(page, 0) * page.transformation_matrix
         with self._op("add image", pno):
             page.insert_image(rect, stream=data, rotate=page.rotation, keep_proportion=False)
 
@@ -575,16 +585,9 @@ class EditableDocument:
 
     def save(self, path: str | Path | None = None) -> Path:
         path = Path(path or self.path)
-        fd, tmp = tempfile.mkstemp(prefix=".pdfedit-", suffix=".pdf", dir=path.parent)
-        os.close(fd)
-        try:
-            # from a copy: garbage collection renumbers the objects the undo steps refer to
-            with pymupdf.open("pdf", self.doc.tobytes()) as copy:
-                copy.save(tmp, garbage=3, deflate=True, use_objstms=1)
-            os.replace(tmp, path)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+        # from a copy: garbage collection renumbers the objects the undo steps refer to
+        with pymupdf.open("pdf", self.doc.tobytes()) as copy:
+            replace_file(path, copy.tobytes(garbage=3, deflate=True, use_objstms=1))
         self.path = path
         self.name = path.name
         self.modified = False
@@ -622,6 +625,8 @@ def _snapshot(doc: pymupdf.Document, pno: int) -> dict[int, tuple[str, bytes | N
         if kind in ("xref", "array"):
             for ref in _REF.findall(val):
                 take(int(ref))
+    for xref in doc[pno].get_contents():  # /Contents may point to an array of them
+        take(xref)
     res_xref, prefix = resources_dict(doc, page_xref)
     take(res_xref)
     for key in ("Font", "XObject"):
@@ -660,30 +665,67 @@ def _patch_do(doc: pymupdf.Document, img: ImageRef, rect: pymupdf.Rect | None) -
     page.clean_contents()
     xref = page.get_contents()[0]
     data = doc.xref_stream(xref)
-    hits = list(re.finditer(rb"/(?:" + b"|".join(re.escape(n.encode()) for n in img.names) + rb")\s+Do\b", data))
+    hits = placements(data, img.names)
     if img.occurrence >= len(hits):
         raise ValueError("image is not drawn directly by the page")
     hit = hits[img.occurrence]
     if rect is None:
-        new = b""
+        data = data[:hit.start] + data[hit.end:]
     else:
-        info = [i for i in page.get_image_info(xrefs=True) if i.get("xref") == img.xref][img.occurrence]
-        m_img = pymupdf.Matrix(info["transform"])
         old = img.rect
         r = pymupdf.Matrix(rect.width / old.width, 0, 0, rect.height / old.height,
                            rect.x0 - old.x0 * rect.width / old.width, rect.y0 - old.y0 * rect.height / old.height)
-        flip = pymupdf.Matrix(1, 0, 0, -1, 0, 1)  # MuPDF's image transform has a top-down unit square
-        m = flip * m_img * r * ~m_img * flip  # applied in the image's own space, right before the Do
-        new = (f"q {m.a:g} {m.b:g} {m.c:g} {m.d:g} {m.e:g} {m.f:g} cm ".encode() + hit.group(0) + b" Q")
-    doc.update_stream(xref, data[:hit.start()] + new + data[hit.end():])
+        view = pdf_to_view(page, 0)
+        data = moved(data, hit, view * r * ~view)
+    doc.update_stream(xref, data)
 
 
-def _erase_lines(page: pymupdf.Page, lines: list[TextLine]) -> None:
-    """Removes exactly these lines' text: a thin band through each line's middle only meets
+def _drawn_by_page(page: pymupdf.Page, names: tuple[str, ...], infos: list[dict]) -> list[dict | None]:
+    """Of the places where an image is seen, those the page itself draws, in its order; not those inside forms."""
+    data = page.read_contents()
+    if len(re.findall(rb"/(?:" + b"|".join(re.escape(n.encode()) for n in names) + rb")\s+Do\b", data)) == len(infos):
+        return infos
+    left, out = list(infos), []
+    view = pdf_to_view(page, 0)
+    for p in placements(data, names):
+        r = pymupdf.Rect(0, 0, 1, 1) * p.ctm * view
+        near = min(left, key=lambda i: max(abs(a - b) for a, b in zip(i["bbox"], r)), default=None)
+        if near and max(abs(a - b) for a, b in zip(near["bbox"], r)) < 1:
+            left.remove(near)
+            out.append(near)
+        else:
+            out.append(None)  # keeps the numbering
+    return out
+
+
+def _turned(item, m: pymupdf.Matrix):
+    """Text extracted from a page, with its coordinates transformed."""
+    if isinstance(item, list):
+        return [_turned(i, m) for i in item]
+    if not isinstance(item, dict):
+        return item
+    out = {k: _turned(v, m) if isinstance(v, list) else v for k, v in item.items()}
+    if "bbox" in out:
+        out["bbox"] = tuple(pymupdf.Rect(out["bbox"]) * m)
+    if "origin" in out:
+        out["origin"] = tuple(pymupdf.Point(out["origin"]) * m)
+    if "dir" in out:
+        out["dir"] = tuple(pymupdf.Point(out["dir"]) * pymupdf.Matrix(m.a, m.b, m.c, m.d, 0, 0))
+    return out
+
+
+def upright_transform(page: pymupdf.Page) -> pymupdf.Matrix:
+    """The unrotated space MuPDF reports text in -> the page as displayed."""
+    return ~pdf_to_view(page, 0) * pdf_to_view(page)
+
+
+def _erase_lines(page: pymupdf.Page, block: TextBlock) -> None:
+    """Removes exactly the block's text: a thin band through each line's middle only meets
     its own glyphs, never the neighbours' ascenders and descenders."""
-    for ln in lines:
+    back = ~upright_transform(page) if block.frame.upright else pymupdf.Matrix(1, 1)
+    bands = []
+    for ln in block.lines:
         r = pymupdf.Rect(ln.rect)
         h = r.height
-        page.add_redact_annot(pymupdf.Rect(r.x0 + 0.3, r.y0 + 0.35 * h, r.x1 - 0.3, r.y1 - 0.35 * h))
-    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
-                          text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+        bands.append(pymupdf.Rect(r.x0 + 0.3, r.y0 + 0.35 * h, r.x1 - 0.3, r.y1 - 0.35 * h) * back)
+    erase_text(page, bands)

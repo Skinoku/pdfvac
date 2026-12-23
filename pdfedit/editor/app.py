@@ -169,6 +169,7 @@ class MainWindow(QMainWindow):
         self.font_box.currentFontChanged.connect(self._set_family)
         self.size_box = QDoubleSpinBox()
         self.size_box.setRange(1, 400)
+        self._shown_size = self.size_box.value()
         self.size_box.setDecimals(1)
         self.size_box.setSingleStep(0.5)
         self.size_box.setSuffix(" pt")
@@ -221,6 +222,7 @@ class MainWindow(QMainWindow):
         self.size_box.setValue((f.pixelSize() if f.pixelSize() > 0 else 11 * S) / S)
         for w in (self.font_box, self.size_box):
             w.blockSignals(False)
+        self._shown_size = self.size_box.value()
         self.a_bold.setChecked(f.bold())
         self.a_italic.setChecked(f.italic())
         self.align_actions[align].setChecked(True)
@@ -246,6 +248,9 @@ class MainWindow(QMainWindow):
             self._merge(family=font.family())
 
     def _set_size(self) -> None:
+        # also called when the box just loses focus; what it shows is rounded, and may stand for several sizes
+        if self.size_box.value() == self._shown_size:
+            return
         self._merge(size=self.size_box.value())
 
     def _set_bold(self, on: bool) -> None:
@@ -350,6 +355,11 @@ class MainWindow(QMainWindow):
             return False
         if not path.lower().endswith(".pdf"):
             path += ".pdf"
+            # the dialog only asked about the name as it was typed
+            if Path(path).exists() and QMessageBox.question(
+                    self, tr("save_as").replace("&", ""), tr("overwrite_text", name=Path(path).name)
+            ) != QMessageBox.StandardButton.Yes:
+                return False
         return self._save_to(Path(path))
 
     def _save_to(self, path: Path) -> bool:
@@ -369,6 +379,7 @@ class MainWindow(QMainWindow):
             return
         if self.view.undo_text():
             return
+        self.view.commit_edit()  # its block may not exist any more after the step
         if self.doc:
             self._changed(self.doc.undo())
 
@@ -378,6 +389,7 @@ class MainWindow(QMainWindow):
             return
         if self.view.redo_text():
             return
+        self.view.commit_edit()
         if self.doc:
             self._changed(self.doc.redo())
 

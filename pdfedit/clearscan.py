@@ -42,7 +42,7 @@ class Options:
 
 def page_needs_clearscan(page: pymupdf.Page) -> bool:
     """True for image-only pages, including OCR'd ones (invisible text only)."""
-    return all(span["type"] == 3 or span["opacity"] == 0 for span in page.get_texttrace())
+    return bool(page.get_image_info()) and all(span["type"] == 3 or span["opacity"] == 0 for span in page.get_texttrace())
 
 
 def native_dpi(page: pymupdf.Page) -> float:
@@ -643,6 +643,7 @@ def _convert(src: Path, dst: Path, opts: Options, catalog: FontCatalog, pages: l
         else:
             builder.add_page(layout, w, h)
             stats["converted"] += 1
+    builder.carry_over(doc, pages, [results[p][2] for p in pages])
     builder.save(str(dst))
     return stats
 

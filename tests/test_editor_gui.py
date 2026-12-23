@@ -372,3 +372,82 @@ def test_unsuitable_drops_are_refused(win, app, tmp_path, opened):
     win.a_open.setEnabled(False)  # as while drawing areas
     assert not _drop_files(win, app, pdf)
     assert opened == []
+
+
+def _hello(size=11.0):
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 100), "Hello wonderful world of text", fontsize=size)
+    return doc.tobytes()
+
+
+def _edit(view, block):
+    view.begin_edit(view.pages[0], block, QPointF(block.rect.x1 - 1, block.rect.y0 + 5))
+
+
+def test_undo_closes_a_box_whose_text_did_not_change(win, app):
+    view = _load(win, app, _hello())
+    _edit(view, win.doc.blocks(0)[0])
+    cur = view.editor.text.textCursor()
+    cur.select(QTextCursor.SelectionType.Document)
+    cur.insertText("Hi")
+    view.commit_edit()
+    _edit(view, win.doc.blocks(0)[0])
+    win.undo()
+    assert view.editor is None
+    assert [b.text for b in win.doc.blocks(0)] == ["Hello wonderful world of text"]
+    _edit(view, win.doc.blocks(0)[0])
+    win.redo()
+    assert view.editor is None and [b.text for b in win.doc.blocks(0)] == ["Hi"]
+
+
+def test_leaving_the_size_box_changes_nothing(win, app):
+    view = _load(win, app, _hello(10.95))
+    _edit(view, win.doc.blocks(0)[0])
+    win.size_box.editingFinished.emit()
+    assert not view.editor.changed
+    win.size_box.setValue(20)
+    win.size_box.editingFinished.emit()
+    view.commit_edit()
+    assert 20 in {s.size for b in win.doc.blocks(0) for s in b.paras[0].spans}
+
+
+@pytest.mark.parametrize("answer, written", [("Yes", True), ("No", False)])
+def test_save_as_asks_before_replacing_the_completed_name(win, app, tmp_path, monkeypatch, answer, written):
+    _load(win, app, _hello())
+    target = tmp_path / "report.pdf"
+    target.write_bytes(b"old")
+    monkeypatch.setattr(editor_app.QFileDialog, "getSaveFileName", lambda *a: (str(tmp_path / "report"), ""))
+    monkeypatch.setattr(editor_app.QMessageBox, "question",
+                        lambda *a: getattr(QtWidgets.QMessageBox.StandardButton, answer))
+    assert win.save_as() == written
+    assert (target.read_bytes() != b"old") == written
+
+
+def test_new_text_on_a_rotated_page_reads_as_displayed(win, app):
+    doc = pymupdf.open()
+    doc.new_page().set_rotation(90)
+    view = _load(win, app, doc.tobytes())
+    page = view.pages[0]
+    view.begin_new_text(page, QPointF(100, 150))
+    assert view.editor.mapToItem(page, QPointF(10, 0)).y() == pytest.approx(150, abs=5)
+    view.editor.text.textCursor().insertText("Upright")
+    view.commit_edit()
+    page._build_overlays()
+    block, = win.doc.blocks(0)
+    assert block.frame.upright and block.frame.x0 == pytest.approx(100, abs=2)
+    overlay, = page.overlays()
+    assert overlay.mapRectToItem(page, overlay.rect()).contains(QPointF(110, 158))
+
+
+def test_pages_out_of_sight_do_not_keep_their_pixels(win, app, monkeypatch):
+    from pdfedit.editor import view as view_module
+    doc = pymupdf.open()
+    for _ in range(12):
+        doc.new_page()
+    view = _load(win, app, doc.tobytes())
+    monkeypatch.setattr(view_module, "MAX_PIXELS", 3 * view.pages[0].pixels())
+    for page in view.pages:
+        view.centerOn(page)
+        app.processEvents()
+        assert page.pixels()
+    assert sum(bool(p.pixels()) for p in view.pages) <= 4

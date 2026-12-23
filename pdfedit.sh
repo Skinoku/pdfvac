@@ -46,7 +46,7 @@ if ! command -v tesseract >/dev/null; then
         'tesseract tesseract-langpack-eng tesseract-langpack-ita tesseract-osd' 'tesseract tesseract-lang')" >&2
 fi
 if ! command -v fc-list >/dev/null; then
-    echo "warning: fc-list not found, only a few fonts will be available. Install fontconfig." >&2
+    echo "warning: fc-list not found, pdfedit cannot find any font. Install fontconfig." >&2
 fi
 
 install_desktop() {

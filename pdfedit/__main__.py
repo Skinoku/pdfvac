@@ -6,18 +6,11 @@ import sys
 import time
 from pathlib import Path
 
+import pymupdf
+
+from .arrange import parse_pages
 from .clearscan import Options, convert
 from .ocr import OcrError
-
-
-def _pages(spec: str | None) -> list[int] | None:
-    if not spec:
-        return None
-    out: list[int] = []
-    for part in spec.split(","):
-        a, _, b = part.partition("-")
-        out += range(int(a) - 1, int(b or a))
-    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -48,13 +41,21 @@ def main(argv: list[str] | None = None) -> int:
         p.error("output would overwrite the input")
     opts = Options(lang=args.lang, background=args.background, handwriting=args.handwriting,
                    deskew=not args.no_deskew, rotate=not args.no_rotate, force=args.force, jobs=args.jobs)
+    pages = None
+    if args.pages:
+        with pymupdf.open(args.input) as doc:
+            count = len(doc)
+        try:
+            pages = parse_pages(args.pages, count)
+        except ValueError:
+            p.error(f"--pages {args.pages}: use numbers from 1 to {count}, e.g. 1-3,7")
     t0 = time.monotonic()
 
     def progress(done: int, total: int) -> None:
         print(f"\r{done}/{total} pages", end="", file=sys.stderr, flush=True)
 
     try:
-        stats = convert(args.input, dst, opts, _pages(args.pages), progress)
+        stats = convert(args.input, dst, opts, pages, progress)
     except OcrError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

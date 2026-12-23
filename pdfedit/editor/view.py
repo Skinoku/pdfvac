@@ -13,11 +13,12 @@ from PySide6.QtWidgets import (QGraphicsItem, QGraphicsRectItem, QGraphicsScene,
                                QGraphicsView, QStyle, QStyleOptionGraphicsItem)
 
 from .areas import AreaMode
-from .document import EditableDocument, ImageRef, TextBlock
+from .document import EditableDocument, ImageRef, TextBlock, upright_transform
 from .typeset import BREAK, Frame, Para, Span, break_text
 
 S = 20.0  # the editor lays text out at 1/S pt, so fractional sizes and wrapping stay exact
 PAGE_GAP = 16.0
+MAX_PIXELS = 50_000_000  # of rendered pages kept in memory, 4 bytes each
 HOVER = QColor(40, 110, 230)
 ALIGN = {"left": Qt.AlignmentFlag.AlignLeft, "center": Qt.AlignmentFlag.AlignHCenter,
          "right": Qt.AlignmentFlag.AlignRight, "justify": Qt.AlignmentFlag.AlignJustify}
@@ -166,7 +167,7 @@ class PageItem(QGraphicsItem):
         self.view, self.pno = view, pno
         page = view.doc.doc[pno]
         self._rect = QRectF(0, 0, page.rect.width, page.rect.height)
-        m = page.rotation_matrix
+        m = upright_transform(page)
         # children live in unrotated page space, as the backend reports text and images
         self.layer = QGraphicsRectItem(self)
         self.layer.setPen(Qt.PenStyle.NoPen)
@@ -185,11 +186,24 @@ class PageItem(QGraphicsItem):
         self.update()
 
     def rebuild_overlays(self) -> None:
-        for child in self.layer.childItems():
-            if isinstance(child, (BlockOverlay, ImageOverlay)):
-                self.view.scene().removeItem(child)
+        for child in self.overlays():
+            self.view.scene().removeItem(child)
         self._overlays_built = False
         self.update()
+
+    def overlays(self) -> list[BlockOverlay | ImageOverlay]:
+        return [c for parent in (self.layer, self) for c in parent.childItems()
+                if isinstance(c, (BlockOverlay, ImageOverlay))]
+
+    def space(self, frame: Frame) -> QGraphicsItem:
+        """The item whose coordinates the frame is in."""
+        return self if frame.upright else self.layer
+
+    def pixels(self) -> int:
+        return self._pix.width() * self._pix.height() if self._pix else 0
+
+    def drop_pixels(self) -> None:
+        self._pix = None
 
     def _build_overlays(self) -> None:
         if self._overlays_built or not self.scene():
@@ -209,6 +223,7 @@ class PageItem(QGraphicsItem):
             pix = self.view.doc.render(self.pno, zoom, self.hidden)
             img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format.Format_RGB888).copy()
             self._pix, self._pix_zoom = QPixmap.fromImage(img), zoom
+            self.view.rendered(self)
         painter.drawPixmap(self._rect, self._pix, QRectF(self._pix.rect()))
         if not self._overlays_built:
             QTimer.singleShot(0, self._build_overlays)
@@ -227,7 +242,7 @@ def _rect(r: pymupdf.Rect) -> QRectF:
 
 class BlockOverlay(QGraphicsRectItem):
     def __init__(self, page: PageItem, block: TextBlock):
-        super().__init__(_rect(block.rect).adjusted(-1.5, -1.5, 1.5, 1.5), page.layer)
+        super().__init__(_rect(block.rect).adjusted(-1.5, -1.5, 1.5, 1.5), page.space(block.frame))
         self.page, self.block = page, block
         self.setPen(Qt.PenStyle.NoPen)
         self.setAcceptHoverEvents(True)
@@ -407,7 +422,7 @@ class TextFrame(QGraphicsRectItem):
     HANDLE = 6.0
 
     def __init__(self, view: PageView, page: PageItem, block: TextBlock | None, paras: list[Para], frame: Frame):
-        super().__init__(page.layer)
+        super().__init__(page.space(frame))
         self.view, self.page, self.block, self.frame, self.paras0 = view, page, block, frame, paras
         self.setZValue(10)
         pen = QPen(HOVER, 0)
@@ -538,7 +553,7 @@ class TextFrame(QGraphicsRectItem):
         f = self.frame
         frame = Frame(x0=self.pos().x(), width=self.width,
                       first_baseline=self.pos().y() + first_baseline_offset(self.text.document()),
-                      leading=f.leading, para_gap=f.para_gap)
+                      leading=f.leading, para_gap=f.para_gap, upright=f.upright)
         return paras, frame
 
     @property
@@ -565,6 +580,7 @@ class PageView(QGraphicsView):
         self.setDragMode(QGraphicsView.DragMode.NoDrag)
         self.doc: EditableDocument | None = None
         self.pages: list[PageItem] = []
+        self._rendered: list[PageItem] = []  # least recently drawn first
         self.zoom = 1.0
         self.tool = "edit"
         self.editor: TextFrame | None = None
@@ -580,7 +596,7 @@ class PageView(QGraphicsView):
         self.doc = doc
         for face in doc.recreated:
             QFontDatabase.addApplicationFont(face.path)
-        self.pages = []
+        self.pages, self._rendered = [], []
         y = PAGE_GAP
         width = max(doc.page_rect(i).width for i in range(doc.page_count))
         for pno in range(doc.page_count):
@@ -593,6 +609,18 @@ class PageView(QGraphicsView):
         self.fit_width()
         self.verticalScrollBar().setValue(0)
         self._report_page()
+
+    def rendered(self, page: PageItem) -> None:
+        """Keeps the pixels of the last pages drawn, up to a limit, and of those on screen."""
+        self._rendered = [p for p in self._rendered if p is not page and p.pixels()] + [page]
+        shown = self.mapToScene(self.viewport().rect()).boundingRect()
+        total = sum(p.pixels() for p in self._rendered)
+        for p in self._rendered[:-1]:
+            if total <= MAX_PIXELS:
+                break
+            if not p.sceneBoundingRect().intersects(shown):
+                total -= p.pixels()
+                p.drop_pixels()
 
     def refresh(self, pno: int | None = None) -> None:
         targets = self.pages if pno is None else [self.pages[pno]]
@@ -666,16 +694,18 @@ class PageView(QGraphicsView):
         self.commit_edit()
         block = next((b for b in self.doc.blocks(page.pno) if b.rect == block.rect), block)
         page.invalidate(hidden=block)
-        for child in page.layer.childItems():
+        for child in page.overlays():
             if isinstance(child, BlockOverlay) and child.block.rect == block.rect:
                 child.hide()
         self._open_editor(page, block, block.paras, block.frame, pos)
 
     def begin_new_text(self, page: PageItem, pos: QPointF) -> None:
+        """pos: on the page as displayed."""
         self.commit_edit()
         face, size, color = self._default_style(page.pno)
         right = self.doc.page_rect(page.pno).width - 36
-        frame = Frame(x0=pos.x(), width=max(60.0, min(240.0, right - pos.x())), first_baseline=pos.y() + size)
+        frame = Frame(x0=pos.x(), width=max(60.0, min(240.0, right - pos.x())), first_baseline=pos.y() + size,
+                      upright=bool(self.doc.doc[page.pno].rotation))
         self._open_editor(page, None, [Para([Span("", face, size, color)])], frame, None)
 
     def _default_style(self, pno: int):
@@ -694,7 +724,7 @@ class PageView(QGraphicsView):
         item.setFocus()
         cur = item.textCursor()
         if pos is not None:
-            local = item.mapFromItem(page.layer, pos)
+            local = item.mapFromItem(self.editor.parentItem(), pos)
             hit = item.document().documentLayout().hitTest(local, Qt.HitTestAccuracy.FuzzyHit)
             cur.setPosition(max(0, hit))
         else:
@@ -746,7 +776,7 @@ class PageView(QGraphicsView):
         self.editingChanged.emit(False)
         if not changed:
             page.invalidate()
-            for child in page.layer.childItems():
+            for child in page.overlays():
                 child.show()
             return
         if ed.block is None:
@@ -805,7 +835,7 @@ class PageView(QGraphicsView):
             sp = self.mapToScene(event.position().toPoint())
             for page in self.pages:
                 if page.sceneBoundingRect().contains(sp):
-                    self.begin_new_text(page, page.layer.mapFromScene(sp))
+                    self.begin_new_text(page, page.mapFromScene(sp))
                     self.tool_requested("edit")
                     return
         super().mousePressEvent(event)

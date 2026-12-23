@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 
 import pymupdf
 
+from ..areas import pdf_to_view
 from ..fonts import FontCatalog, FontFace, metrics
 from ..writer import FontSet, Shaped, _color, _merge, _new_stream, _num, own_resources, resources_dict
 
@@ -56,6 +57,7 @@ class Frame:
     first_baseline: float
     leading: float = 1.2  # baseline distance / font size
     para_gap: float = 0.0  # extra space between paragraphs, pt
+    upright: bool = False  # in the space of the page as displayed, not of the unrotated page
 
 
 @dataclass
@@ -166,20 +168,8 @@ def layout(paras: list[Para], frame: Frame, fonts: FontSet) -> list[PlacedLine]:
     return lines
 
 
-def unrotated_transform(page: pymupdf.Page) -> pymupdf.Matrix:
-    """PDF space -> the unrotated top-down space MuPDF reports text and images in.
-
-    page.transformation_matrix drops the mediabox offset on rotated pages.
-    """
-    box = page.mediabox
-    kind, val = page.parent.xref_get_key(page.xref, "CropBox")  # MuPDF's origin is the crop box
-    if kind == "array":
-        x0, y0, x1, y1 = (float(v) for v in val.strip("[]").split())
-        box = pymupdf.Rect(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)) & box
-    return pymupdf.Matrix(1, 0, 0, -1, -box.x0, box.y1)
-
-
-def write_lines(doc: pymupdf.Document, page: pymupdf.Page, lines: list[PlacedLine], fonts: FontSet) -> None:
+def write_lines(doc: pymupdf.Document, page: pymupdf.Page, lines: list[PlacedLine], fonts: FontSet,
+                upright: bool = False) -> None:
     """Appends the lines to the page content, with freshly subset fonts."""
     if not any(ln.segs for ln in lines):
         return
@@ -188,7 +178,7 @@ def write_lines(doc: pymupdf.Document, page: pymupdf.Page, lines: list[PlacedLin
     fonts.embed(doc)
     for ef in fonts.fonts.values():
         ef.name = f"PE{ef.xref}"
-    to_pdf = ~unrotated_transform(page)
+    to_pdf = ~(pdf_to_view(page) if upright else pdf_to_view(page, 0))
     out = ["q BT"]
     for ln in lines:
         for i, (x, span, sh) in enumerate(ln.segs):
@@ -208,13 +198,7 @@ def write_lines(doc: pymupdf.Document, page: pymupdf.Page, lines: list[PlacedLin
     out.append("ET Q")
     page.wrap_contents()
     xref = _new_stream(doc, "<< >>", "\n".join(out).encode())
-    kind, val = doc.xref_get_key(page.xref, "Contents")
-    if kind == "array":
-        doc.xref_set_key(page.xref, "Contents", val[:-1] + f" {xref} 0 R]")
-    elif kind == "xref":
-        doc.xref_set_key(page.xref, "Contents", f"[{val} {xref} 0 R]")
-    else:
-        doc.xref_set_key(page.xref, "Contents", f"{xref} 0 R")
+    doc.xref_set_key(page.xref, "Contents", f"[{' '.join(f'{x} 0 R' for x in [*page.get_contents(), xref])}]")
     own_resources(doc, page)
     res_xref, prefix = resources_dict(doc, page.xref)
     kind, val = doc.xref_get_key(res_xref, prefix + "Font")
@@ -227,5 +211,7 @@ def typeset(doc: pymupdf.Document, page: pymupdf.Page, paras: list[Para], frame:
             catalog: FontCatalog) -> list[PlacedLine]:
     fonts = FontSet(catalog)
     lines = layout(paras, frame, fonts)
-    write_lines(doc, page, lines, fonts)
+    if fonts.missing:
+        raise ValueError("no installed font has these characters: " + " ".join(sorted(fonts.missing)))
+    write_lines(doc, page, lines, fonts, frame.upright)
     return lines

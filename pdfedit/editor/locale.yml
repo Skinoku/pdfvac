@@ -151,6 +151,9 @@ unsaved_title:
 unsaved_text:
   en: "Save the changes to “{name}”?"
   it: "Salvare le modifiche a “{name}”?"
+overwrite_text:
+  en: "“{name}” already exists. Replace it?"
+  it: "“{name}” esiste già. Sostituirlo?"
 error_title:
   en: "Error"
   it: "Errore"

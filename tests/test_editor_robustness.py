@@ -1,0 +1,223 @@
+"""PDFs written by other programs, and files that must survive editing and saving."""
+import io
+import os
+
+import pymupdf
+import pytest
+from PIL import Image
+
+from pdfedit import clearscan
+from pdfedit.editor.content import placements
+from pdfedit.editor.document import EditableDocument
+from pdfedit.editor.typeset import Frame, Para, Span
+from pdfedit.fonts import FontCatalog, _fc_rows
+from pdfedit.writer import PdfBuilder
+
+
+def _png(color="red"):
+    out = io.BytesIO()
+    Image.new("RGB", (60, 60), color).save(out, "PNG")
+    return out.getvalue()
+
+
+def _pdf(text=None, pages=1):
+    doc = pymupdf.open()
+    for _ in range(pages):
+        doc.new_page()
+    for i, t in enumerate(text or []):
+        doc[0].insert_text((72, 100 + 200 * i), t)
+    return doc
+
+
+def _open(doc):
+    return EditableDocument(doc.tobytes())
+
+
+def _para(doc, text, family=None):
+    families = doc.catalog.families
+    return [Para([Span(text, doc.catalog.face(family or ("Arial" if "Arial" in families else families[0]), False, False),
+                       12, (0, 0, 0))])]
+
+
+def _words(doc, pno=0):
+    return doc.doc[pno].get_text().split()
+
+
+def _reds(doc, clip):
+    pix = doc.doc[0].get_pixmap(clip=pymupdf.Rect(clip))
+    return sum(pix.pixel(x, y)[0] > 200 and pix.pixel(x, y)[1] < 60
+               for x in range(0, pix.width, 4) for y in range(0, pix.height, 4)) / (pix.width * pix.height / 16)
+
+
+def test_moving_an_image_never_writes_exponents():
+    for k in range(1, 40):
+        dx = k * .73
+        src = _pdf()
+        src[0].insert_image((72 + dx / 7, 100.7, 221.3 + dx / 3, 210.9 + dx / 9), stream=_png())
+        doc = _open(src)
+        want = doc.images(0)[0].rect + (dx, 0, dx, 0)
+        doc.move_image(doc.images(0)[0], want)
+        assert max(abs(a - b) for a, b in zip(doc.images(0)[0].rect, want)) < 0.01
+
+
+def test_adding_text_when_contents_point_to_an_array():
+    src = _pdf(["Original"])
+    ref = src.get_new_xref()
+    src.update_object(ref, f"[{src[0].get_contents()[0]} 0 R]")
+    src.xref_set_key(src[0].xref, "Contents", f"{ref} 0 R")
+    doc = _open(src)
+    doc.add_text(0, _para(doc, "Added"), Frame(72, 200, 300))
+    assert _words(doc) == ["Original", "Added"]
+    doc.undo()
+    assert _words(doc) == ["Original"]
+
+
+def test_edited_text_stays_in_place_with_an_inherited_cropbox():
+    src = _pdf()
+    src[0].insert_text((150, 300), "Cropped")
+    parent = int(src.xref_get_key(src[0].xref, "Parent")[1].split()[0])
+    src.xref_set_key(parent, "CropBox", "[50 50 500 700]")
+    doc = _open(src)
+    block = doc.blocks(0)[0]
+    doc.replace_block(block, block.paras)
+    assert doc.blocks(0)[0].frame.x0 == pytest.approx(block.frame.x0, abs=0.1)
+    assert doc.blocks(0)[0].frame.first_baseline == pytest.approx(block.frame.first_baseline, abs=0.1)
+
+
+def test_editing_keeps_other_redactions_and_links():
+    src = _pdf(["Edit me", "Keep me"])
+    src[0].insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(70, 88, 120, 104), "uri": "https://example.com"})
+    src[0].add_redact_annot((70, 285, 130, 305))
+    doc = _open(src)
+    doc.replace_block(doc.blocks(0)[0], _para(doc, "Edited"))
+    out = pymupdf.open("pdf", doc.doc.tobytes())
+    assert out[0].get_text().split() == ["Keep", "me", "Edited"]
+    assert [link["uri"] for link in out[0].get_links()] == ["https://example.com"]
+    assert [a.type[1] for a in out[0].annots()] == ["Redact"]
+
+
+def test_images_inside_forms_do_not_shift_the_others():
+    logo = _pdf()
+    logo[0].insert_image((0, 0, 50, 50), stream=_png())
+    src = _pdf()
+    src[0].show_pdf_page(pymupdf.Rect(72, 50, 272, 250), logo, 0)
+    xref = src[0].insert_image((72, 300, 132, 360), stream=_png())
+    src[0].insert_image((72, 500, 132, 560), xref=xref)
+    doc = EditableDocument(src.tobytes(garbage=4))
+    assert [round(i.rect.y0) for i in doc.images(0)] == [300, 500]
+    doc.delete_image(doc.images(0)[0])
+    assert [round(i.rect.y0) for i in doc.images(0)] == [500]
+
+
+def test_a_cropped_image_moves_with_its_crop():
+    src = _pdf()
+    src[0].insert_image((100, 250, 250, 400), stream=_png())
+    ref = src[0].get_contents()[0]
+    src.update_stream(ref, b"q 100 442 75 150 re W n " + src.xref_stream(ref) + b" Q 0 0 1 rg 10 10 50 50 re f")
+    doc = _open(src)
+    assert _reds(doc, (102, 252, 173, 398)) > 0.95 and _reds(doc, (177, 250, 250, 400)) == 0
+    for _ in range(2):
+        img = doc.images(0)[0]
+        doc.move_image(img, img.rect + (100, 50, 100, 50))
+    assert _reds(doc, (302, 352, 373, 498)) > 0.95 and _reds(doc, (377, 350, 450, 500)) == 0
+    assert _reds(doc, (100, 250, 250, 340)) == 0
+    assert doc.doc[0].get_pixmap().pixel(30, 800) == (0, 0, 255)  # what follows is drawn as before
+
+
+def test_operators_inside_strings_and_inline_images_are_not_drawn():
+    data = (b"BT (a \\) /Im Do (nested) ) Tj ET % /Im Do\n BI /W 1 /H 1 /BPC 8 /CS /G ID /Im Do EI "
+            b"q 2 0 0 2 5 5 cm /Im Do Q /Other Do")
+    found = placements(data, ("Im",))
+    assert [data[p.start:p.end] for p in found] == [b"/Im Do"]
+    assert found[0].ctm == pymupdf.Matrix(2, 0, 0, 2, 5, 5) and not found[0].clipped
+
+
+@pytest.mark.parametrize("rotation", [90, 180, 270])
+def test_text_added_to_a_rotated_page_is_upright_and_editable(rotation):
+    src = _pdf()
+    src[0].set_rotation(rotation)
+    doc = _open(src)
+    doc.add_text(0, _para(doc, "Upright"), Frame(72, 200, 300, upright=True))
+    for text in ("Upright", "Edited"):
+        block, = doc.blocks(0)
+        assert block.text == text and block.frame.upright
+        assert block.frame.x0 == pytest.approx(72, abs=1.5) and block.frame.first_baseline == pytest.approx(300, abs=0.1)
+        pix = doc.doc[0].get_pixmap(clip=pymupdf.Rect(70, 285, 130, 306))
+        assert min(pix.samples) < 100
+        doc.replace_block(block, _para(doc, "Edited"), block.frame)
+
+
+def test_password_protected_files_are_refused(tmp_path):
+    _pdf().save(tmp_path / "p.pdf", encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="x", owner_pw="y")
+    with pytest.raises(ValueError, match="password"):
+        EditableDocument(tmp_path / "p.pdf")
+
+
+def test_saving_keeps_permissions_and_links(tmp_path):
+    real, link = tmp_path / "real.pdf", tmp_path / "link.pdf"
+    _pdf(["Old"]).save(real)
+    real.chmod(0o600)
+    link.symlink_to(real)
+    doc = EditableDocument(link)
+    doc.add_text(0, _para(doc, "New"), Frame(72, 200, 300))
+    doc.save()
+    assert link.is_symlink() and real.stat().st_mode & 0o777 == 0o600
+    assert pymupdf.open(real)[0].get_text().split() == ["Old", "New"]
+    assert sorted(os.listdir(tmp_path)) == ["link.pdf", "real.pdf"]
+
+
+def test_characters_the_font_lacks():
+    doc = _open(_pdf())
+    chinese = next((f.family for f in doc.catalog.faces if "CJK" in f.family), None)
+    if chinese:
+        doc.add_text(0, _para(doc, "你好世界"), Frame(72, 200, 300))
+        assert _words(doc) == ["你好世界"]
+        doc.undo()
+    with pytest.raises(ValueError, match="no installed font"):
+        doc.add_text(0, _para(doc, "a\U000e8fff\ue123"), Frame(72, 200, 300))
+    assert _words(doc) == [] and not doc.can_undo()
+
+
+def test_hebrew_can_be_searched():
+    doc = _open(_pdf())
+    family = next((f for f in ("DejaVu Sans", "Arial", "Noto Sans Hebrew") if f in doc.catalog.families), None)
+    if not family:
+        pytest.skip("no Hebrew font")
+    doc.add_text(0, _para(doc, "שלום", family), Frame(72, 200, 300))
+    assert _words(doc) == ["שלום"]
+
+
+def test_missing_fontconfig_is_named(monkeypatch):
+    monkeypatch.setenv("PATH", "/nonexistent")
+    with pytest.raises(RuntimeError, match="fontconfig"):
+        _fc_rows(False)
+
+
+def test_vector_drawings_are_not_scans():
+    doc = _pdf()
+    doc[0].draw_circle((200, 200), 80)
+    assert not clearscan.page_needs_clearscan(doc[0])
+    doc[0].insert_image((0, 0, 100, 100), stream=_png())
+    assert clearscan.page_needs_clearscan(doc[0])
+
+
+@pytest.mark.parametrize("rotation, crop", [(0, "null"), (90, "null"), (270, "[50 142 500 782]")])
+def test_copied_pages_keep_outline_metadata_and_links(tmp_path, rotation, crop):
+    src = _pdf(pages=3)
+    src.xref_set_key(src[0].xref, "Rotate", str(rotation))
+    src.xref_set_key(src[0].xref, "CropBox", crop)
+    src = pymupdf.open("pdf", src.tobytes())
+    src[0].insert_link({"kind": pymupdf.LINK_GOTO, "from": pymupdf.Rect(10, 20, 60, 40), "page": 2})
+    src[0].insert_link({"kind": pymupdf.LINK_GOTO, "from": pymupdf.Rect(10, 60, 60, 80), "page": 1})
+    src.set_toc([[1, "One", 1], [2, "Two", 2], [3, "Three", 3]])
+    src.set_metadata({"title": "Title"})
+    src = pymupdf.open("pdf", src.tobytes())
+    builder = PdfBuilder(FontCatalog.installed())
+    for p in (0, 2):
+        builder.copy_page(src, p)
+    builder.carry_over(src, [0, 2], [0, 0])
+    builder.save(str(tmp_path / "out.pdf"))
+    out = pymupdf.open(tmp_path / "out.pdf")
+    assert out.get_toc() == [[1, "One", 1], [2, "Three", 2]] and out.metadata["title"] == "Title"
+    link, = out[0].get_links()
+    assert link["page"] == 1 and max(abs(a - b) for a, b in zip(link["from"], src[0].get_links()[0]["from"])) < 0.1

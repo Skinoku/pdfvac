@@ -6,6 +6,7 @@ import hashlib
 import io
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -314,7 +315,17 @@ def _variant_family(r: _Row, plain_weight: float, plain_width: float) -> str:
     return f"{base} {suffix}".strip()
 
 
+@functools.lru_cache(maxsize=1024)
+def files_covering(chars: str) -> frozenset[str]:
+    """The installed font files that have all these characters."""
+    pattern = ":charset=" + " ".join(f"{ord(c):x}" for c in chars)
+    return frozenset(subprocess.run(["fc-list", "--format", "%{file}\n", pattern],
+                                    capture_output=True, text=True, check=True).stdout.splitlines())
+
+
 def _fc_rows(latin: bool) -> list[_Row]:
+    if not shutil.which("fc-list"):
+        raise RuntimeError("fc-list not found: install fontconfig with your package manager")
     fmt = ("%{family}\t%{style[0]}\t%{weight}\t%{slant}\t%{width}\t%{spacing}\t%{index}\t%{fontformat}\t"
            "%{variable}\t%{postscriptname}\t%{file}\n")
     out = subprocess.run(["fc-list", "--format", fmt, *([":lang=en"] if latin else [])],
