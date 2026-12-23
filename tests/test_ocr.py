@@ -93,3 +93,22 @@ def test_plus_with_a_bar_below_is_plus_minus(bar, text):
     word = Word("+30", (8, 10, 96, 43), 90)
     ocr.fix_plus_minus([Paragraph([Line([word], word.box)], word.box)], ink)
     assert word.text == text
+
+
+@pytest.mark.parametrize("read, dots, text", [
+    ("13110", [(36, 6), (36, 20)], "13:10"),
+    ("1310", [(36, 6), (36, 20)], "13:10"),
+    ("13110", [], "13110"),
+    ("1310", [(36, 20)], "1310"),  # a decimal point
+    ("1310", [(20, -9), (36, 20)], "1310"),
+    ("3715", [(36, 6), (36, 20)], "3715"),  # no such time: a digit is wrong too
+])
+def test_time_whose_colon_was_misread(read, dots, text):
+    ink = np.zeros((60, 100), bool)
+    for x in (0, 17, 46, 63):
+        ink[20:46, 5 + x:19 + x] = True
+    for x, y in dots:
+        ink[20 + y:26 + y, 5 + x:11 + x] = True
+    word = Word(read, (5, 20, 82, 46), 60)
+    ocr.fix_times([Paragraph([Line([word], word.box)], word.box)], ink)
+    assert word.text == text

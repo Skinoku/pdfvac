@@ -124,6 +124,36 @@ def fix_plus_minus(paragraphs: list[Paragraph], ink: np.ndarray) -> None:
                 break
 
 
+_TIME = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
+
+
+def fix_times(paragraphs: list[Paragraph], ink: np.ndarray) -> None:
+    """Tesseract drops the colon of a time, or reads it as a digit: 13:10 becomes 1310 or 13110."""
+    for w in (w for p in paragraphs for ln in p.lines for w in ln.words):
+        if not re.fullmatch(r"[0-9]{4,5}", w.text):
+            continue
+        time = f"{w.text[:2]}:{w.text[-2:]}"
+        if _TIME.fullmatch(time) and _has_colon(ink[w.box[1]:w.box[3], w.box[0]:w.box[2]]):
+            w.text = time
+
+
+def _has_colon(ink: np.ndarray) -> bool:
+    """Two dots, one above the other, with two digits on at least one side: digits may touch."""
+    h = ink.shape[0]
+    _, _, stats, _ = cv2.connectedComponentsWithStats(ink.astype(np.uint8), connectivity=8)
+    parts = [tuple(s) for s in stats[1:, :4].tolist()]
+    digits = [c for c in parts if c[3] > 0.7 * h]
+    dots = [c for c in parts if 0.1 * h < c[3] < 0.4 * h and 0.1 * h < c[2] < 0.4 * h]
+    if len(dots) != 2:
+        return False
+    (ax, ay, aw, ah), (bx, by, bw, _) = sorted(dots, key=lambda c: c[1])
+    if by < ay + ah + 0.1 * h or abs(ax + aw / 2 - bx - bw / 2) > 0.15 * h:
+        return False
+    left = sum(x + w <= min(ax, bx) + 1 for x, _, w, _ in digits)
+    right = sum(x >= max(ax + aw, bx + bw) - 1 for x, _, _, _ in digits)
+    return left + right == len(digits) and min(left, right) > 0 and max(left, right) == 2
+
+
 def _bad(w: Word, line_h: float, min_conf: float) -> bool:
     return w.conf < min_conf or (w.box[3] - w.box[1]) > 1.6 * line_h or _lone(w)
 
