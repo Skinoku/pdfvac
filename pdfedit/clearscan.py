@@ -257,6 +257,7 @@ def _recognize(rgb: np.ndarray, dpi: float, opts: Options, final: bool,
         return None
     ocr.refine(paragraphs, ocr_input, opts.lang, dpi)
     ocr.fix_bars(paragraphs)
+    ocr.fix_plus_minus(paragraphs, ink)
     paragraphs = layout.rebuild(paragraphs, rules)
     excluded, ordered, own, original = [], paragraphs, None, None
     if zone:

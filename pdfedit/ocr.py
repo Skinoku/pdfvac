@@ -103,6 +103,27 @@ def fix_bars(paragraphs: list[Paragraph]) -> None:
                 w.text = "I"
 
 
+def fix_plus_minus(paragraphs: list[Paragraph], ink: np.ndarray) -> None:
+    """Tesseract reads ± as a plus: looks for the bar under it, no wider than the sign, unlike an underline."""
+    for w in (w for p in paragraphs for ln in p.lines for w in ln.words if w.text.startswith("+")):
+        x0, y0, x1, y1 = w.box
+        h = y1 - y0
+        left, top = max(0, x0 - h), max(0, y0 - 2)
+        _, _, stats, _ = cv2.connectedComponentsWithStats(ink[top:y1 + h, left:x1 + h].astype(np.uint8), connectivity=8)
+        parts = [(left + x, top + y, pw, ph) for x, y, pw, ph, _ in stats[1:].tolist()]
+        signs = [c for c in parts if c[0] >= x0 - 2 and c[0] + c[2] <= x1 + 2 and c[1] < y1 and c[3] > 0.3 * h
+                 and 0.7 < c[2] / c[3] < 1.4]
+        if not signs:
+            continue
+        sx, sy, sw, sh = min(signs)
+        for bx, by, bw, bh in parts:
+            if bh <= 0.35 * sh and 0.8 * sw <= bw <= 1.6 * sw and 0 < by - (sy + sh) <= 0.6 * sh \
+                    and abs(bx + bw / 2 - sx - sw / 2) <= 0.25 * sw:
+                w.text = "±" + w.text[1:]
+                w.box = (min(x0, bx), y0, max(x1, bx + bw), max(y1, by + bh))
+                break
+
+
 def _bad(w: Word, line_h: float, min_conf: float) -> bool:
     return w.conf < min_conf or (w.box[3] - w.box[1]) > 1.6 * line_h or _lone(w)
 

@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from pdfedit import ocr
 from pdfedit.ocr import parse_hocr
@@ -74,3 +75,21 @@ def test_lone_characters_are_read_again_and_never_lost(monkeypatch):
     pars = _cells(95)
     monkeypatch.setattr(ocr, "_reread", lambda *a: 1 / 0)  # confident ones are left alone
     ocr.refine(pars, gray, "eng", 300)
+
+
+@pytest.mark.parametrize("bar, text", [
+    ((7, 44, 34, 48), "±30"),
+    (None, "+30"),
+    ((7, 44, 110, 48), "+30"),  # an underline
+    ((7, 70, 34, 74), "+30"),  # a minus on the next line
+    ((60, 44, 87, 48), "+30"),  # under something else
+])
+def test_plus_with_a_bar_below_is_plus_minus(bar, text):
+    ink = np.zeros((120, 160), bool)
+    ink[21:24, 10:32] = ink[12:34, 20:23] = True
+    ink[10:43, 50:70] = ink[10:43, 75:95] = True  # the digits
+    if bar:
+        ink[bar[1]:bar[3], bar[0]:bar[2]] = True
+    word = Word("+30", (8, 10, 96, 43), 90)
+    ocr.fix_plus_minus([Paragraph([Line([word], word.box)], word.box)], ink)
+    assert word.text == text
