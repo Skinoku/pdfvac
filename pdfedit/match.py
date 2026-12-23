@@ -16,6 +16,8 @@ from .model import Line, Paragraph, Word
 STYLES = ((False, False), (True, False), (False, True), (True, True))
 WIDTH_WEIGHT = 1.5
 STYLE_MARGIN = 0.03  # a word leaves the paragraph's style only on clearer evidence
+NOISY_MARGIN = 0.3  # the same, relative to how badly the paragraph's own style fits (rough scans)
+LONE_MARGIN = 0.08  # for a line or two of text to leave the page's main family
 PER_PARAGRAPH = 6
 COMMON = {fam for group in DEFAULT_FAMILIES for fam in group}
 FAMILY_SAMPLE = 60
@@ -242,6 +244,8 @@ def assign(paragraphs: list[Paragraph], samples: dict[int, Sample], catalog: Fon
                 sizes[id(ln)] = size
         if not sizes:
             for ln in par.lines:
+                # no measurable ink, but the invisible text still needs a size
+                ln.size_px = max(1.0, statistics.median(w.box[3] - w.box[1] for w in ln.words))
                 for w in ln.words:
                     w.face = catalog.face(family, False, False)
             continue
@@ -261,14 +265,17 @@ def assign(paragraphs: list[Paragraph], samples: dict[int, Sample], catalog: Fon
                         best = min(sc, key=sc.get)
                         votes[best] = votes.get(best, 0) + len(w.text)
         base = max(votes, key=votes.get) if votes else catalog.face(family, False, False)
+        misfit = statistics.median([sc[base] for sc in per_word.values() if base in sc] or [0.0])
+        margin = max(STYLE_MARGIN, NOISY_MARGIN * misfit)
         for ln in par.lines:
+            line_base = _line_style(ln, per_word, base, margin)
             for w in ln.words:
                 sc = per_word.get(id(w), {})
-                w.face = base
+                w.face = line_base
                 letters = sum(c.isalnum() for c in w.text)
-                if base in sc and letters >= 2:
+                if line_base in sc and letters >= 2:
                     best = min(sc, key=sc.get)
-                    if sc[best] < sc[base] - STYLE_MARGIN * (3 if letters == 2 else 1):
+                    if sc[best] < sc[line_base] - margin * (3 if letters == 2 else 1):
                         w.face = best
     _harmonize_sizes(paragraphs, dpi)
     for par in paragraphs:
@@ -276,6 +283,20 @@ def assign(paragraphs: list[Paragraph], samples: dict[int, Sample], catalog: Fon
             if ln.size_px > 0:
                 place_line(ln)
     return ranking
+
+
+def _line_style(ln: Line, scores: dict[int, dict[FontFace, float]], base: FontFace,
+                margin: float) -> FontFace:
+    """The style of most of the line: forms alternate upright and italic lines in one paragraph."""
+    words = [(sum(c.isalnum() for c in w.text), sc) for w in ln.words if base in (sc := scores.get(id(w), {}))]
+    letters = sum(n for n, _ in words)
+    if letters < 6:
+        return base
+    faces = set.intersection(*(set(sc) for _, sc in words))
+    # ink spread mimics bold, nothing mimics a slant
+    cost = {f: sum(n * sc[f] for n, sc in words) / letters
+            + (0.0 if f == base else STYLE_MARGIN if f.bold == base.bold else margin) for f in faces}
+    return min(cost, key=lambda f: (cost[f], f.key))
 
 
 def _line_size(fits: list[tuple[Sample, tuple]]) -> float | None:
@@ -316,8 +337,12 @@ def _harmonize_sizes(paragraphs: list[Paragraph], dpi: float) -> None:
 
 def _paragraph_family(ps: list[Sample], catalog: FontCatalog, ranking: list[str]) -> str:
     good = [s for s in ps if s.good][:30]
-    if len(good) < 3:
+    if not good:
         return ranking[0]
+    if len(good) < 3:
+        fits = {fam: family_score(good, catalog, fam) for fam in ranking}
+        best = min(fits, key=fits.get)
+        return best if fits[best] < fits[ranking[0]] - LONE_MARGIN else ranking[0]
     # small bias towards the page's dominant families, so short paragraphs don't drift
     return min(ranking, key=lambda fam: family_score(good, catalog, fam) + 0.004 * ranking.index(fam))
 
@@ -342,6 +367,8 @@ def place_line(ln: Line) -> None:
             w.origin_x = float(w.box[0])
             continue
         placed.append((w, g))
+        if w.suspect:  # pen strokes and stains stretch its ink box
+            continue
         baselines.append(w.ink[1] + g.top * (w.ink[3] - w.ink[1]) / g.cov.shape[0])
         if sum(c.isalnum() for c in w.text) >= 3:
             ratios.append((w.ink[2] - w.ink[0]) / (g.cov.shape[1] * k))

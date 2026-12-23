@@ -39,3 +39,9 @@ def test_family_size_and_baseline(family):
     assert not any(w.face.bold or w.face.italic for w in words)
     assert abs(line.size_px - 46) / 46 < 0.02
     assert abs(line.baseline - base) < 1.5
+
+
+def test_paragraph_without_measurable_ink_still_gets_a_size():
+    line = Line([Word("ghost", (100, 100, 180, 130), 50)], (100, 100, 180, 130), baseline=125)
+    match.assign([Paragraph([line], line.box)], {}, FontCatalog.system(), 300)
+    assert line.size_px > 0 and line.words[0].origin_x == 100

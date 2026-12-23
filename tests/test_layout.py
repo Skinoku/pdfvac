@@ -1,4 +1,4 @@
-from pdfedit.layout import rebuild, split_line
+from pdfedit.layout import rebuild, split_line, split_rows
 from pdfedit.model import Line, Paragraph, Rule, Word
 
 
@@ -31,3 +31,23 @@ def test_paragraph_gap_and_rules_split_blocks():
              _line([("four", 0, 80)], 180)]
     pars = rebuild([Paragraph(lines, (0, 0, 80, 210))], [Rule(0, 175, 300, 175, 2, (0, 0, 0))])
     assert [_text(p) for p in pars] == ["one two", "three", "four"]
+
+
+def test_stacked_rows_read_as_one_line_are_separated():
+    words = [Word("Aircraft:", (10, 10, 90, 30), 90), Word("Aeromobile:", (10, 40, 120, 60), 90), Word(",", (91, 26, 94, 34), 90)]
+    rows = split_rows(Line(words, (10, 10, 120, 60)))
+    assert [[w.text for w in r.words] for r in rows] == [["Aircraft:", ","], ["Aeromobile:"]]
+
+
+def test_tall_word_does_not_glue_two_rows():
+    words = [Word("Skill", (10, 10, 60, 30), 90), Word("test", (70, 10, 110, 30), 90), Word("Dettagli", (10, 40, 90, 60), 90),
+             Word("dello", (100, 40, 150, 60), 90), Word("TBA", (200, 5, 300, 65), 60)]
+    rows = split_rows(Line(words, (10, 5, 300, 65)))
+    assert [[w.text for w in r.words][:2] for r in rows][:1] == [["Skill", "test"]] and len(rows) >= 2
+
+
+def test_skewed_line_across_two_columns_stays_one_row():
+    words = [Word("per", (654, 653, 714, 684), 92), Word("tre", (914, 648, 966, 676), 91),
+             Word("anni,", (980, 645, 1067, 682), 92), Word("the", (1456, 631, 1513, 664), 92),
+             Word("shapes", (1686, 631, 1809, 673), 92), Word("and", (1822, 631, 1888, 664), 92)]
+    assert len(split_rows(Line(words, (654, 631, 1888, 684)))) == 1

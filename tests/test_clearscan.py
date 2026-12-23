@@ -59,6 +59,27 @@ def test_sideways_fragments_trigger_orientation_check():
     assert not _looks_unreadable(para("Voce 2025 2026 Ricavi 1.204 1.388 Costi 980".split(), 90))
 
 
+def test_page_is_turned_only_when_that_clearly_reads_better(monkeypatch):
+    import numpy as np
+
+    from pdfedit import clearscan
+    from pdfedit.model import Line, Paragraph, Word
+
+    good = [0, 0, 0, 0]
+
+    def fake(gray, *args):
+        turns = next(t for t in range(4) if np.rot90(gray, t)[0, 0] == 0)
+        words = [Word("certify", (0, 0, 70, 20), 100)] * good[turns] + [Word("sideways", (0, 0, 20, 80), 100)] * 50
+        return [Paragraph([Line(words, (0, 0, 1, 1))], (0, 0, 1, 1))]
+
+    monkeypatch.setattr(clearscan.ocr, "recognize", fake)
+    page = np.full((400, 300, 3), 255, np.uint8)
+    page[:40, :40] = 0
+    monkeypatch.setattr(clearscan.imaging, "background", lambda gray, dpi: np.full_like(gray, 255))
+    for good, turns in (([1, 0, 0, 20], 3), ([10, 0, 11, 0], 0), ([0, 2, 0, 0], 0)):
+        assert clearscan._turns(page, 300, Options(), True) == turns
+
+
 def test_handwriting_mode_decides_what_stays_an_image():
     from pdfedit.clearscan import _is_suspect
     from pdfedit.fonts import FontCatalog

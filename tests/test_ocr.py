@@ -1,4 +1,8 @@
+import numpy as np
+
+from pdfedit import ocr
 from pdfedit.ocr import parse_hocr
+from pdfedit.model import Line, Paragraph, Word
 
 HOCR = """<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml"><body>
@@ -32,3 +36,41 @@ def test_parse_hocr_structure_and_baseline():
     assert line.slope == 0.01
     assert pars[1].lines[0].words[0].text == "Title"
     assert pars[0].lines[0].ocr_par != pars[1].lines[0].ocr_par
+
+
+def test_many_doubtful_words_are_split_over_several_sheets(monkeypatch):
+    heights = []
+
+    def fake(sheet, *args, **kwargs):
+        heights.append(sheet.shape[0])
+        return []
+
+    monkeypatch.setattr(ocr, "recognize", fake)
+    ocr._reread([(0, 0, 50, 200)] * 300, np.zeros((300, 100), np.uint8), "eng", 300, True)
+    assert len(heights) > 1 and max(heights) <= ocr.MAX_SHEET
+
+
+def test_lone_bar_is_the_letter_i_unless_it_is_a_separator():
+    def words(bar_height):
+        ws = [Word("|", (0, 0, 4, bar_height), 90), Word("certify", (10, 0, 90, 30), 90)]
+        ocr.fix_bars([Paragraph([Line(ws, (0, 0, 90, 30))], (0, 0, 90, 30))])
+        return ws[0].text
+
+    assert words(24) == "I" and words(40) == "|"
+
+
+def _cells(conf):
+    lines = [Line([Word("N", (100, y, 120, y + 30), conf)], (100, y, 120, y + 30)) for y in (100, 200)]
+    return [Paragraph(lines, (100, 100, 120, 230))]
+
+
+def test_lone_characters_are_read_again_and_never_lost(monkeypatch):
+    gray = np.zeros((300, 300), np.uint8)
+    pars = _cells(80)
+    first = pars[0].lines[0].words[0].box
+    monkeypatch.setattr(ocr, "_reread", lambda *a: [Word("2", first, 96)])
+    ocr.refine(pars, gray, "eng", 300)
+    assert [w.text for p in pars for ln in p.lines for w in ln.words] == ["2", "N"]
+    pars = _cells(95)
+    monkeypatch.setattr(ocr, "_reread", lambda *a: 1 / 0)  # confident ones are left alone
+    ocr.refine(pars, gray, "eng", 300)

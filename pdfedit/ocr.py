@@ -32,6 +32,8 @@ def check_tesseract(lang: str) -> None:
         raise OcrError(f"Tesseract language data missing: {', '.join(missing)} "
                        f"(e.g. pacman -S tesseract-data-{missing[0]})")
 
+MAX_SHEET = 30000  # px; Tesseract refuses images over 32767
+
 
 def _run(gray: np.ndarray, args: list[str], single_thread: bool) -> str:
     ok, png = cv2.imencode(".png", gray)
@@ -43,19 +45,6 @@ def _run(gray: np.ndarray, args: list[str], single_thread: bool) -> str:
     if proc.returncode != 0:
         raise OcrError(proc.stderr.decode(errors="replace").strip())
     return proc.stdout.decode("utf-8")
-
-
-def detect_rotation(gray: np.ndarray, single_thread: bool = True) -> int:
-    """Clockwise rotation (0/90/180/270) that makes the page upright, 0 if unsure."""
-    try:
-        out = _run(gray, ["--psm", "0"], single_thread)
-    except OcrError:
-        return 0  # OSD fails on pages with little text
-    rot = re.search(r"Rotate: (\d+)", out)
-    conf = re.search(r"Orientation confidence: ([\d.]+)", out)
-    if rot and conf and float(conf.group(1)) >= 2.0:
-        return int(rot.group(1)) % 360
-    return 0
 
 
 def recognize(gray: np.ndarray, lang: str, dpi: float, single_thread: bool = True, psm: str = "3") -> list[Paragraph]:
@@ -106,15 +95,56 @@ def parse_hocr(hocr: str) -> list[Paragraph]:
     return paragraphs
 
 
+def fix_bars(paragraphs: list[Paragraph]) -> None:
+    """Tesseract reads a lone sans-serif I as a bar; real separators are taller than the letters."""
+    for ln in (ln for p in paragraphs for ln in p.lines):
+        heights = [w.box[3] - w.box[1] for w in ln.words if any(c.isalpha() for c in w.text)]
+        for w in ln.words:
+            if w.text == "|" and heights and w.box[3] - w.box[1] <= max(heights):
+                w.text = "I"
+
+
 def _bad(w: Word, line_h: float, min_conf: float) -> bool:
-    return w.conf < min_conf or (w.box[3] - w.box[1]) > 1.6 * line_h
+    return w.conf < min_conf or (w.box[3] - w.box[1]) > 1.6 * line_h or _lone(w)
+
+
+def _lone(w: Word) -> bool:
+    """Digits alone in a table cell are often read as letters, with middling confidence."""
+    return len(w.text) <= 2 and w.conf < 90 and any(c.isalnum() for c in w.text)
+
+
+def _reread(boxes: list[tuple[int, int, int, int]], gray: np.ndarray, lang: str, dpi: float,
+            single_thread: bool) -> list[Word]:
+    gap = int(dpi / 3)
+    offsets, y, width = [], gap, 0
+    for i, (x0, y0, x1, y1) in enumerate(boxes):
+        if offsets and y + (y1 - y0) + gap > MAX_SHEET:
+            rest = _reread(boxes[i:], gray, lang, dpi, single_thread)
+            break
+        offsets.append((x0, y0, y, y + (y1 - y0)))
+        y += (y1 - y0) + gap
+        width = max(width, x1 - x0)
+    else:
+        rest = []
+    sheet = np.full((y, width + 2 * gap), 255, np.uint8)
+    for (x0, y0, x1, y1), (_, _, sy, ey) in zip(boxes, offsets):
+        sheet[sy:ey, gap:gap + x1 - x0] = gray[y0:y1, x0:x1]
+    found = []
+    for w in (w for p in recognize(sheet, lang, dpi, single_thread, psm="6") for ln in p.lines for w in ln.words):
+        cy = (w.box[1] + w.box[3]) / 2
+        if hit := next((o for o in offsets if o[2] <= cy < o[3]), None):
+            dx, dy = hit[0] - gap, hit[1] - hit[2]
+            w.box = (w.box[0] + dx, w.box[1] + dy, w.box[2] + dx, w.box[3] + dy)
+            found.append(w)
+    return found + rest
 
 
 def refine(paragraphs: list[Paragraph], gray: np.ndarray, lang: str, dpi: float,
            single_thread: bool = True, min_conf: float = 50.0) -> None:
     """Re-reads doubtful words in isolation, which fixes most line-finding glitches.
 
-    All regions go on one sheet, separated by blank bands, so it costs a single OCR call.
+    All regions go on one sheet, separated by blank bands, so it costs a single OCR call
+    (more only when the sheet would be taller than Tesseract accepts).
     """
     bad: list[tuple[Line, Word]] = []
     for p in paragraphs:
@@ -125,18 +155,9 @@ def refine(paragraphs: list[Paragraph], gray: np.ndarray, lang: str, dpi: float,
     if not bad:
         return
     pad = int(dpi / 30)
-    gap = int(dpi / 3)
-    crops, offsets, y = [], [], gap
-    for _, w in bad:
-        x0, y0 = max(0, w.box[0] - pad), max(0, w.box[1] - pad)
-        x1, y1 = min(gray.shape[1], w.box[2] + pad), min(gray.shape[0], w.box[3] + pad)
-        crops.append(gray[y0:y1, x0:x1])
-        offsets.append((x0, y0, y, y + (y1 - y0)))
-        y += (y1 - y0) + gap
-    sheet = np.full((y, max(c.shape[1] for c in crops) + 2 * gap), 255, np.uint8)
-    for c, (_, _, sy, _) in zip(crops, offsets):
-        sheet[sy:sy + c.shape[0], gap:gap + c.shape[1]] = c
-    found = [w for p in recognize(sheet, lang, dpi, single_thread, psm="6") for ln in p.lines for w in ln.words]
+    boxes = [(max(0, w.box[0] - pad), max(0, w.box[1] - pad),
+              min(gray.shape[1], w.box[2] + pad), min(gray.shape[0], w.box[3] + pad)) for _, w in bad]
+    found = _reread(boxes, gray, lang, dpi, single_thread)
 
     bad_ids = {id(w) for _, w in bad}
     good_boxes = [(w.box, ln) for p in paragraphs for ln in p.lines for w in ln.words if id(w) not in bad_ids]
@@ -144,12 +165,6 @@ def refine(paragraphs: list[Paragraph], gray: np.ndarray, lang: str, dpi: float,
         ln.words.remove(w)
     all_lines = [ln for p in paragraphs for ln in p.lines]
     for w in found:
-        cy = (w.box[1] + w.box[3]) / 2
-        hit = next((o for o in offsets if o[2] <= cy < o[3]), None)
-        if hit is None:
-            continue
-        dx, dy = hit[0] - gap, hit[1] - hit[2]
-        w.box = (w.box[0] + dx, w.box[1] + dy, w.box[2] + dx, w.box[3] + dy)
         if any(_iou(w.box, b) > 0.3 for b, _ in good_boxes):
             continue  # already read correctly as part of another line
         target = max(all_lines, key=lambda ln: _v_overlap(w.box, ln.box) - 1e-6 * abs(w.box[0] - ln.box[0]))
@@ -157,6 +172,11 @@ def refine(paragraphs: list[Paragraph], gray: np.ndarray, lang: str, dpi: float,
             continue
         target.words.append(w)
         target.words.sort(key=lambda x: x.box[0])
+    for ln, w in bad:
+        # only their confidence was middling: better as first read than lost
+        if _lone(w) and w.conf >= min_conf and not any(_iou(w.box, f.box) > 0.1 for f in found):
+            ln.words.append(w)
+            ln.words.sort(key=lambda x: x.box[0])
     for p in paragraphs:
         p.lines = [ln for ln in p.lines if ln.words]
         for ln in p.lines:

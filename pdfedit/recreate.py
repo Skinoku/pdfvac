@@ -33,6 +33,7 @@ FINE = 4  # contours are traced on a finer grid than the averages
 UNIT = UPEM / (EM * FINE)
 TOLERANCE = 3.0  # font units
 RIDGE_GAIN = 10.0
+STRAY = 60  # font units a letter may sit above or below where the donor has it
 SAME_FONT = 5.0  # outline distance under which two groups of glyphs are one font
 
 # what an edit may need beyond the scanned characters
@@ -271,6 +272,25 @@ def _accented(ch: str, own: dict[str, tuple[RecordingPen, float]], donor: _Donor
     return out, adv
 
 
+def _settle(traced: dict[str, RecordingPen], gs: GlyphSet, donor: _Donor) -> None:
+    """Letters seen on one badly measured line can end up off the baseline: moves or drops them."""
+    boxes = {ch: (_bounds(pen), _bounds(donor.outline(ch))) for ch, pen in traced.items() if ch.isalpha() and ch in donor}
+    boxes = {ch: (b, d) for ch, (b, d) in boxes.items() if b and d}
+    if len(boxes) < 5:
+        return
+    shift = {ch: (b[1] + b[3] - d[1] - d[3]) / 2 for ch, (b, d) in boxes.items()}
+    usual = statistics.median(shift.values())
+    for ch, (b, d) in boxes.items():
+        if abs(shift[ch] - usual) <= STRAY:
+            continue
+        if abs((b[3] - b[1]) / (d[3] - d[1]) - 1) < 0.15:
+            moved = RecordingPen()
+            traced[ch].replay(TransformPen(moved, (1, 0, 0, 1, 0, usual - shift[ch])))
+            traced[ch] = moved
+        elif gs.shapes[ch].count < 3:
+            del traced[ch]
+
+
 def build(gs: GlyphSet, face: FontFace, family: str, size: float = 1.0, blur: float = 2.5) -> bytes:
     """A font with the scanned glyphs, completed from `face`, the closest installed font, at `size`."""
     donor = _Donor(face, size)
@@ -283,6 +303,8 @@ def build(gs: GlyphSet, face: FontFace, family: str, size: float = 1.0, blur: fl
         d = _bounds(donor.outline(ch)) if ch in donor else None
         lsb, rsb = (d[0], donor.advance(ch) - d[2]) if d else (50, 50)
         guess[ch] = (lsb - b[0]) / UPEM, (b[2] + rsb) / UPEM
+    _settle(traced, gs, donor)
+    guess = {ch: g for ch, g in guess.items() if ch in traced}
     own: dict[str, tuple[RecordingPen, float]] = {}
     for ch, (left, right) in (_bearings(gs, guess) if guess else {}).items():
         pen = RecordingPen()

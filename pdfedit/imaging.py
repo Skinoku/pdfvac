@@ -70,9 +70,17 @@ def rotate(img: np.ndarray, deg: float, fill) -> np.ndarray:
     return out.astype(bool) if img.dtype == bool else out
 
 
+def crossing_ink(ink: np.ndarray, rule_mask: np.ndarray, dpi: float) -> np.ndarray:
+    """Pixels of the rules where a letter goes through, like the g and p of underlined words."""
+    k = max(5, int(dpi * 0.05)) | 1
+    rest = (ink & ~rule_mask).astype(np.uint8)
+    return cv2.morphologyEx(rest, cv2.MORPH_CLOSE, np.ones((k, 1), np.uint8)).astype(bool) & rule_mask
+
+
 def find_rules(ink: np.ndarray, norm: np.ndarray, rgb: np.ndarray, dpi: float) -> tuple[list[Rule], np.ndarray]:
     """Long thin straight lines on plain paper. Returns the rules and their pixel mask."""
     min_len = int(dpi * 0.3)
+    gap = max(3, int(dpi * 0.02))
     max_thick = max(2, int(dpi * 0.025))
     mask = np.zeros(ink.shape, bool)
     rules: list[Rule] = []
@@ -82,6 +90,12 @@ def find_rules(ink: np.ndarray, norm: np.ndarray, rgb: np.ndarray, dpi: float) -
     for horizontal in (True, False):
         k = (min_len, 1) if horizontal else (1, min_len)
         lines = cv2.morphologyEx(ink8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, k))
+        # faint lines scan broken: join their pieces, which must be longer than any letter's stroke
+        piece, bridge = ((n, 1) if horizontal else (1, n) for n in (min_len // 2, gap))
+        pieces = cv2.morphologyEx(ink8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, piece))
+        joined = cv2.morphologyEx(pieces, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, bridge))
+        k = tuple(3 * n if n > 1 else 1 for n in k)  # not the strokes of a big title
+        lines |= cv2.morphologyEx(joined, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, k))
         n, labels, stats, _ = cv2.connectedComponentsWithStats(lines, connectivity=8)
         for i in range(1, n):
             x, y, w, h, area = stats[i]
@@ -102,7 +116,7 @@ def find_rules(ink: np.ndarray, norm: np.ndarray, rgb: np.ndarray, dpi: float) -
                 continue
             comp = labels[y:y + h, x:x + w] == i
             mask[y:y + h, x:x + w] |= comp
-            color = tuple(int(v) for v in np.median(rgb[y:y + h, x:x + w][comp], axis=0))
+            color = tuple(int(v) for v in np.median(rgb[y:y + h, x:x + w][comp & ink[y:y + h, x:x + w]], axis=0))
             if horizontal:
                 ys = np.nonzero(comp)[0]
                 cy = y + float(ys.mean()) + 0.5

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import statistics
 
-from .model import Box, Line, Paragraph, Rule
+from .model import Box, Line, Paragraph, Rule, Word
 
 
 def _hull(boxes) -> Box:
@@ -35,6 +35,41 @@ def split_line(ln: Line) -> list[Line]:
         return [ln]
     return [Line(p, _hull(w.box for w in p), baseline=ln.baseline, slope=ln.slope, ocr_par=ln.ocr_par, split=True)
             for p in parts]
+
+
+def _level(a: Box, b: Box) -> bool:
+    return b[1] <= (a[1] + a[3]) / 2 < b[3]
+
+
+def split_rows(ln: Line) -> list[Line]:
+    """Separates stacked rows that the OCR read as one line."""
+    rows: list[list[Word]] = []
+    h = _height(ln)
+    # typical words first: a tall one (handwriting, a bracket) would span several rows
+    for w in sorted(ln.words, key=lambda w: abs(w.box[3] - w.box[1] - h)):
+        near = [r for r in rows if any(_level(w.box, o.box) or _level(o.box, w.box) for o in r)]
+        if not near:
+            rows.append([w])
+            continue
+        near[0].append(w)
+        # on a skewed line the far ends meet only through the words in between
+        if 0.6 * h < w.box[3] - w.box[1] < 1.5 * h:
+            for r in near[1:]:
+                near[0].extend(r)
+                rows.remove(r)
+    # lone punctuation legitimately sits above or below the letters
+    solid = [r for r in rows if any(c.isalnum() for w in r for c in w.text)]
+    if len(solid) < 2:
+        return [ln]
+    for r in rows:
+        if r not in solid:
+            min(solid, key=lambda s: abs(s[0].box[1] + s[0].box[3] - r[0].box[1] - r[0].box[3])).extend(r)
+    out = []
+    for r in sorted(solid, key=lambda r: r[0].box[1]):
+        r.sort(key=lambda w: w.box[0])
+        out.append(Line(r, _hull(w.box for w in r), baseline=max(w.box[3] for w in r), slope=ln.slope,
+                        ocr_par=ln.ocr_par, split=True))
+    return out
 
 
 def _overlap(a: Box, b: Box) -> float:
@@ -121,9 +156,10 @@ def _xy_cut(items: list[tuple[Box, object]]) -> list[object]:
 
 
 def rebuild(paragraphs: list[Paragraph], rules: list[Rule]) -> list[Paragraph]:
-    lines = [part for p in paragraphs for ln in p.lines for part in split_line(ln)]
+    lines = [part for p in paragraphs for ln in p.lines for row in split_rows(ln) for part in split_line(row)]
     out = []
     for blk in _blocks(lines, rules):
         for par in _paragraphs(blk):
             out.append(Paragraph(par, _hull(ln.box for ln in par)))
     return _xy_cut([(p.box, p) for p in out])
+

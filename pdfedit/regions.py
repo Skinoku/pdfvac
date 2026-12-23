@@ -6,20 +6,26 @@ import zlib
 import cv2
 import numpy as np
 
+from . import imaging
 from .model import Box, Figure
 
 
 def fill_holes(rgb: np.ndarray, mask: np.ndarray, dpi: float) -> np.ndarray:
     """Paints masked pixels with the surrounding colours (normalized convolution, coarse to fine)."""
-    out = rgb.astype(np.float32)
-    keep = (~mask).astype(np.float32)
-    filled = out.copy()
+    filled = rgb.astype(np.float32)
     todo = mask.copy()
-    for sigma in (dpi / 300 * 4, dpi / 300 * 12, dpi / 300 * 40):
-        w = cv2.GaussianBlur(keep, (0, 0), sigma)
-        acc = cv2.GaussianBlur(out * keep[..., None], (0, 0), sigma)
-        ok = todo & (w > 0.05)
-        filled[ok] = acc[ok] / w[ok][:, None]
+    h, w = mask.shape
+    keep = (~mask).astype(np.float32)
+    known = filled * keep[..., None]
+    for sigma, f in ((4, 1), (12, 4), (40, 8)):  # wide blurs lose nothing at low resolution
+        sigma *= dpi / 300
+        size = (max(1, w // f), max(1, h // f))
+        k, a = (cv2.GaussianBlur(cv2.resize(m, size, interpolation=cv2.INTER_AREA) if f > 1 else m, (0, 0), sigma / f)
+                for m in (keep, known))
+        if f > 1:
+            k, a = (cv2.resize(m, (w, h), interpolation=cv2.INTER_LINEAR) for m in (k, a))
+        ok = todo & (k > 0.05)
+        filled[ok] = a[ok] / k[ok][:, None]
         todo &= ~ok
         if not todo.any():
             break
@@ -28,16 +34,54 @@ def fill_holes(rgb: np.ndarray, mask: np.ndarray, dpi: float) -> np.ndarray:
     return np.clip(filled, 0, 255).astype(np.uint8)
 
 
-def content_mask(clean: np.ndarray, dpi: float, threshold: int = 45) -> np.ndarray:
-    """Pixels that are not plain white paper, without specks."""
+def tints(clean: np.ndarray, dpi: float, threshold: int = 14) -> np.ndarray:
+    """Wide areas of pale colour with a definite edge (table headers, boxes), unlike shadows on the paper."""
+    f = 4
     dev = 255 - clean.min(axis=2)
-    mask = (dev > threshold).astype(np.uint8)
+    small = cv2.resize(dev, (max(1, dev.shape[1] // f), max(1, dev.shape[0] // f)), interpolation=cv2.INTER_AREA)
+    k = max(3, int(dpi / 10 / f))
+    wide = cv2.morphologyEx((small > threshold).astype(np.uint8), cv2.MORPH_OPEN, np.ones((k, k), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(wide, connectivity=8)
+    ring = 5
+    for i in range(1, n):
+        x, y, w, h, _ = stats[i]
+        win = np.s_[max(0, y - ring):y + h + ring, max(0, x - ring):x + w + ring]
+        comp = (labels[win] == i).astype(np.uint8)
+        kernel = np.ones((2 * ring + 1, 2 * ring + 1), np.uint8)
+        outside = small[win][(cv2.dilate(comp, kernel) > comp)]
+        inside = small[win][(cv2.erode(comp, kernel, borderValue=1) < comp)]
+        if len(outside) and np.median(inside) - np.median(outside) < 10:
+            wide[labels == i] = 0
+    return cv2.resize(wide, (dev.shape[1], dev.shape[0]), interpolation=cv2.INTER_NEAREST).astype(bool)
+
+
+def _dotted(specks: np.ndarray, dpi: float) -> np.ndarray:
+    """Specks lined up in a row: dotted leaders and fill-in lines."""
+    row = cv2.morphologyEx(specks, cv2.MORPH_CLOSE, np.ones((1, int(dpi / 15) | 1), np.uint8))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(row, connectivity=8)
+    keep = (stats[:, cv2.CC_STAT_WIDTH] > dpi / 8) & (stats[:, cv2.CC_STAT_HEIGHT] < dpi / 25)
+    keep[0] = False
+    return keep[labels] & (specks > 0)
+
+
+def content_mask(clean: np.ndarray, dpi: float, printed: np.ndarray | None = None, threshold: int = 45,
+                 faint: int = 22) -> np.ndarray:
+    """Pixels that are not plain white paper, without specks, except the dots of `printed` areas."""
+    mask = (255 - clean.min(axis=2) > threshold).astype(np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    # pencil, pale print and hairlines: weak, but darker than the paper right around them
+    gray = imaging.to_gray(clean)
+    local = cv2.subtract(imaging.background(gray, dpi), cv2.GaussianBlur(gray, (3, 3), 0))
+    mask |= (local > faint).astype(np.uint8)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
     min_area = max(12, int((dpi / 300) ** 2 * 40))
     small = np.zeros(n, bool)
     small[1:] = stats[1:, cv2.CC_STAT_AREA] < min_area
-    mask[small[labels]] = 0
+    specks = small[labels]
+    lost = specks & ~_dotted(specks.astype(np.uint8), dpi)
+    if printed is not None:
+        lost &= ~printed
+    mask[lost] = 0
     return mask.astype(bool)
 
 
@@ -70,9 +114,10 @@ def figure_boxes(content: np.ndarray, dpi: float) -> list[Box]:
 def encode(crop: np.ndarray, box: Box, quality: int = 80) -> Figure:
     """JPEG for photographic content, lossless Flate for line art; grey when there is no colour."""
     chroma = crop.max(axis=2).astype(np.int16) - crop.min(axis=2)
-    gray = np.percentile(chroma, 99) < 24
     lum = crop.mean(axis=2)
     inked = lum < 235
+    tinted = inked.any() and np.median(chroma[inked]) >= 8  # pale but even colour
+    gray = np.percentile(chroma, 99) < 24 and not tinted
     midtones = ((lum > 50) & (lum < 215)).sum() / max(1, inked.sum())
     pixels = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY) if gray else crop
     if midtones > 0.4:
