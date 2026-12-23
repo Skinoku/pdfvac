@@ -286,3 +286,17 @@ def test_text_inside_a_form_is_still_erased():
     doc = _open(src)
     doc.replace_block(next(b for b in doc.blocks(0) if b.text == "Letterhead"), _para(doc, "Changed"))
     assert sorted(_words(doc)) == ["Body", "Changed"]
+
+
+def test_a_title_is_apart_from_the_smaller_text_above_it():
+    src = _pdf()
+    src[0].insert_text((338, 82), "Motor type 125-02", fontsize=8)
+    src[0].insert_text((338, 91), "Power 270", fontsize=8)
+    src[0].insert_text((73, 105), "The following flights were made in the first half of the year", fontsize=12.5)
+    doc = _open(src)
+    title = next(b for b in doc.blocks(0) if b.text.startswith("The following"))
+    assert "Power" not in title.text
+    doc.replace_block(title, title.paras)
+    after = next(b for b in doc.blocks(0) if b.text.startswith("The following"))
+    assert after.text == title.text and after.frame.x0 == pytest.approx(title.frame.x0, abs=0.5)
+    assert after.frame.first_baseline == pytest.approx(title.frame.first_baseline, abs=0.1)

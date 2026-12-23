@@ -202,6 +202,19 @@ def _columns(lines: list[dict]) -> list[list[dict]]:
     return groups
 
 
+def _same_size(lines: list[TextLine]) -> list[list[TextLine]]:
+    """Cuts where the text size changes: a title and the text beside it share neither margins nor leading."""
+    out: list[list[TextLine]] = []
+    last = 0.0
+    for ln in lines:
+        size = max(ln.spans, key=lambda s: len(s.text)).size
+        if not out or max(size, last) > 1.2 * min(size, last):
+            out.append([])
+        out[-1].append(ln)
+        last = size
+    return out
+
+
 def _same_row(a: dict, b: dict) -> bool:
     ay0, ay1, by0, by1 = a["bbox"][1], a["bbox"][3], b["bbox"][1], b["bbox"][3]
     return min(ay1, by1) - max(ay0, by0) > 0.5 * min(ay1 - ay0, by1 - by0)
@@ -416,8 +429,7 @@ class EditableDocument:
             raw = [[ln for ln in b["lines"] if _editable(ln)] for b in group]
             rows = _rows([ln for r in raw for ln in r]) if tagged else None
             for col in [rows] if rows else [c for r in raw for c in _columns(r)]:
-                lines = [ln for ln in map(self._line, col) if ln]
-                if lines:
+                for lines in _same_size([ln for ln in map(self._line, col) if ln]):
                     out.append(_build_block(pno, lines, self._measure))
         return out
 
