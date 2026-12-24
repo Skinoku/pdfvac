@@ -63,6 +63,7 @@ NOTE
       creato alcun file e lo script lo segnala.
 """
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -298,16 +299,23 @@ def font_pass(path: Path, aggressive: bool) -> None:
     tmp.replace(path)
 
 
+def _gs_output(final: Path) -> Path:
+    return final.resolve().with_name(f".pdfvac-{os.getpid()}.tmp.pdf")
+
+
+def _run_gs(src: Path, dst: Path, preset: str) -> None:
+    # a bare name, from its folder: Ghostscript reads a % in the output path as a page number
+    subprocess.run(["gs", "-sDEVICE=pdfwrite", "-dCompatibilityLevel=1.6", f"-dPDFSETTINGS=/{preset}",
+                    "-dNOPAUSE", "-dQUIET", "-dBATCH", f"-sOutputFile={dst.name}", str(src.resolve())],
+                   check=True, cwd=dst.parent)
+
+
 def compress_only(src: Path, dst: Path, preset: str, dedup: bool = False, aggressive: bool = False) -> bool:
     """Solo Ghostscript (riscrive PDF e font). Tiene il risultato solo se e' piu' piccolo."""
     print(f"\n>>> {src.name}")
-    tmp = dst.with_suffix(".tmp.pdf")
+    tmp = _gs_output(dst)
     try:
-        subprocess.run(
-            ["gs", "-sDEVICE=pdfwrite", "-dCompatibilityLevel=1.6", f"-dPDFSETTINGS=/{preset}",
-             "-dNOPAUSE", "-dQUIET", "-dBATCH", f"-sOutputFile={tmp}", str(src)],
-            check=True,
-        )
+        _run_gs(src, tmp, preset)
     except subprocess.CalledProcessError as e:
         print(f"    Errore Ghostscript: {e}", file=sys.stderr)
         tmp.unlink(missing_ok=True)
@@ -326,12 +334,13 @@ def compress_only(src: Path, dst: Path, preset: str, dedup: bool = False, aggres
 
 def gs_pass(pdf: Path) -> None:
     """Passata aggiuntiva Ghostscript; sostituisce il file solo se diventa piu' piccolo."""
-    tmp = pdf.with_suffix(".gs.pdf")
-    subprocess.run(
-        ["gs", "-sDEVICE=pdfwrite", "-dCompatibilityLevel=1.6", "-dPDFSETTINGS=/printer",
-         "-dNOPAUSE", "-dQUIET", "-dBATCH", f"-sOutputFile={tmp}", str(pdf)],
-        check=True,
-    )
+    tmp = _gs_output(pdf)
+    try:
+        _run_gs(pdf, tmp, "printer")
+    except subprocess.CalledProcessError as e:
+        print(f"    [warning] Ghostscript pass skipped: {e}", file=sys.stderr)
+        tmp.unlink(missing_ok=True)
+        return
     if tmp.stat().st_size < pdf.stat().st_size:
         tmp.replace(pdf)
     else:
@@ -371,6 +380,9 @@ def main() -> None:
         if not shutil.which("gs"):
             sys.exit("Manca Ghostscript: sudo pacman -S ghostscript")
     else:
+        if args.pdfa and args.gs:
+            print("[warning] --gs can strip PDF/A conformance: the output may no longer be PDF/A. "
+                  "Drop --gs if you need PDF/A.", file=sys.stderr)
         if ocrmypdf is None:
             sys.exit("Manca ocrmypdf: pip install ocrmypdf (nel venv)")
         check_tools(args.clean, args.max_compress)
