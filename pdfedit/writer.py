@@ -486,17 +486,22 @@ class PdfBuilder:
         for i, (p, out) in enumerate(zip(pages, self._pages)):
             copied = out.layout is None or out.areas is not None
             page = self.doc[i]
-            for link in src[p].get_links():
-                target = link.get("page", -1)
+            for link in page.get_links():  # insert_pdf copies only some of the internal ones, without their view
                 if link["kind"] in links.INTERNAL:
-                    # insert_pdf copies the links that stay inside the page
-                    if not isinstance(target, int) or target not in new or copied and target == p:
-                        continue
-                    link = {"kind": pymupdf.LINK_GOTO, "from": link["from"], "page": new[target],
-                            "to": links.for_link(self.doc[new[target]], arrival(link, target))}
-                elif copied:
+                    page.delete_link(link)
+            for link in src[p].get_links():
+                area = links.for_link(page, link["from"] * turn(i))
+                if link["kind"] not in links.INTERNAL:
+                    if not copied:
+                        page.insert_link({**link, "from": area})
                     continue
-                page.insert_link({**link, "from": links.for_link(page, link["from"] * turn(i))})
+                target, view = links.destination(src, link) or (-1, "")
+                if target not in new:
+                    continue
+                at = new[target]
+                change = pdf_to_view(src[target]) * turn(at) * ~pdf_to_view(self.doc[at])
+                page.insert_link({"kind": pymupdf.LINK_GOTO, "from": area, "page": at, "to": pymupdf.Point(0, 0)})
+                links.lead(page, page.annot_xrefs()[-1][0], at, links.turned(view, change))
 
     def save(self, path: str, check: Callable[[], None] = lambda: None) -> None:
         """`check` is called between the steps, and may raise to stop."""

@@ -6,6 +6,7 @@ import numpy as np
 import pymupdf
 import pytest
 
+from pdfedit import links
 from pdfedit.areas import PageAreas, pdf_to_view
 from pdfedit.fonts import FontCatalog, metrics
 from pdfedit.model import Figure, Line, PageLayout, Paragraph, Rule, Word
@@ -161,3 +162,51 @@ def test_destinations_on_copied_pages_do_not_move(tmp_path, rotation):
     out = _write(tmp_path, lambda b: (b.copy_page(src, 0), b.carry_over(src, [0], [0])))
     want = pymupdf.Point(100, 300) * pdf_to_view(src[0])
     assert tuple(out.get_toc(simple=False)[0][3]["to"]) == pytest.approx(tuple(want), abs=0.1)
+
+
+@pytest.mark.parametrize("view, turned", [
+    ("/Fit", ["/Fit"] * 4),
+    ("/FitH 300", ["/FitH 300", "/FitV 300", "/FitH 100", "/FitV 100"]),
+    ("/FitBV 100", ["/FitBV 100", "/FitBH 200", "/FitBV 200", "/FitBH 100"]),
+    ("/FitH null", ["/FitH null", "/FitV null", "/FitH null", "/FitV null"]),
+    ("/FitR 10 20 200 300", ["/FitR 10 20 200 300", "/FitR 20 100 300 290", "/FitR 100 100 290 380",
+                             "/FitR 100 10 380 200"]),
+    ("/XYZ 100 300 2", ["/XYZ 100 300 2", "/XYZ 300 200 2", "/XYZ 200 100 2", "/XYZ 100 100 2"]),
+    ("/XYZ null 300 null", ["/XYZ null 300 null", "/XYZ 300 null null", "/XYZ null 100 null", "/XYZ 100 null null"]),
+])
+@pytest.mark.parametrize("turns", [0, 1, 2, 3])
+def test_links_keep_their_view_on_a_turned_page(tmp_path, view, turned, turns):
+    src = _linking(view, 1)
+    size = (400, 300) if turns % 2 else (300, 400)
+
+    def build(b):
+        b.copy_page(src, 0)
+        b.add_page(PageLayout(width=size[0], height=size[1], dpi=72), *size)
+        b.carry_over(src, [0, 1], [0, turns])
+    out = _write(tmp_path, build)
+    link, = out[0].get_links()
+    assert links.destination(out, link) == (1, turned[turns])
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_a_link_within_a_copied_page_keeps_its_view(tmp_path, named):
+    src = _linking("/FitH 300", 0, named)
+    out = _write(tmp_path, lambda b: (b.copy_page(src, 0), b.carry_over(src, [0], [0])))
+    link, = out[0].get_links()
+    assert links.destination(out, link) == (0, "/FitH 300")
+
+
+def _linking(view, target, named=False):
+    """Two pages, 300 x 400, with a link on the first."""
+    src = pymupdf.open()
+    for _ in range(2):
+        src.new_page(width=300, height=400)
+    src[0].insert_link({"kind": pymupdf.LINK_GOTO, "from": pymupdf.Rect(9, 9, 20, 20), "page": target,
+                        "to": pymupdf.Point(0, 0)})
+    link = src[0].get_links()[0]["xref"]
+    if named:
+        src.xref_set_key(src.pdf_catalog(), "Dests", f"<</there [{src[target].xref} 0 R {view}]>>")
+        src.xref_set_key(link, "A", "<</S/GoTo/D/there>>")
+    else:
+        links.lead(src[0], link, target, view)
+    return pymupdf.open("pdf", src.tobytes())

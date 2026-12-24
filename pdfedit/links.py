@@ -57,6 +57,31 @@ def destination(doc: pymupdf.Document, link: dict) -> tuple[int, str] | None:
     return page, f"/XYZ {_number(to.x)} {_number(to.y)} {_number(link.get('zoom') or 0)}"
 
 
+def turned(view: str, m: pymupdf.Matrix) -> str:
+    """The view after quarter-turns, shifts and scaling of the PDF space: on its side, /FitH becomes /FitV."""
+    mode, *rest = view.split()
+    args = [None if v == "null" else float(v) for v in rest]
+    sideways = abs(m.b) > abs(m.a)
+
+    def across(x: float | None, y: float | None) -> list[float | None]:
+        if sideways:
+            x, y = y, x
+        return [None if x is None else (m.c if sideways else m.a) * x + m.e,
+                None if y is None else (m.b if sideways else m.d) * y + m.f]
+
+    if mode == "/XYZ":
+        x, y, *zoom = args + [None] * (3 - len(args))
+        args = across(x, y) + zoom
+    elif mode in ("/FitH", "/FitBH", "/FitV", "/FitBV"):
+        level = args[0] if args else None
+        x, y = across(None, level) if mode[-1] == "H" else across(level, None)
+        vertical = (mode[-1] == "V") != sideways
+        mode, args = mode[:-1] + "HV"[vertical], [x if vertical else y]
+    elif mode == "/FitR" and len(args) == 4 and None not in args:
+        args = list(pymupdf.Rect(args) * m)
+    return " ".join([mode, *("null" if v is None else _number(v) for v in args)])
+
+
 def lead(page: pymupdf.Page, xref: int, target: int, view: str) -> None:
     """Points a link of the page to that view of a page of its document."""
     doc = page.parent
