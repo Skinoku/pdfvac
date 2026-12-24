@@ -7,7 +7,7 @@ import re
 import unicodedata
 import zlib
 from dataclasses import dataclass, field, replace
-from itertools import islice
+from itertools import groupby, islice, pairwise
 from typing import Callable
 
 import pymupdf
@@ -15,6 +15,7 @@ import uharfbuzz as hb
 from fontTools import subset
 from fontTools.ttLib import TTFont
 
+from . import links
 from .areas import PageAreas, convert, pdf_to_view, text_centre, visible_box
 from .content import Glyph, erase_glyphs, glyphs_at, matrix
 from .erase import erase_converted
@@ -34,6 +35,8 @@ class Shaped:
     face: FontFace
     gids: list[int]
     advances: list[int]  # font units, kerning included
+    offsets: list[tuple[int, int]]  # font units, from the pen: where marks sit on their letter
+    clusters: list[str]  # the text of each group of glyphs, at its first glyph; empty at the others
 
 
 @dataclass
@@ -83,21 +86,52 @@ class FontSet:
         buf = hb.Buffer()
         buf.add_str(text)
         buf.guess_segment_properties()
-        hb.shape(hb_font(*font_file(face)), buf, _FEATURES)
+        font = hb_font(*font_file(face))
+        hb.shape(font, buf, _FEATURES)
         infos, pos = buf.glyph_infos, buf.glyph_positions
         if not allow_missing and any(i.codepoint == 0 for i in infos):
             return None
         ef = self.fonts.get(face)
         if ef is None:
             ef = self.fonts[face] = EmbeddedFont(face, f"F{len(self.fonts) + 1}")
-        clusters = {i.cluster for i in infos}  # in descending order in right-to-left text
-        for info in infos:
-            nxt = min((c for c in clusters if c > info.cluster), default=len(text))
-            ef.to_unicode.setdefault(info.codepoint, text[info.cluster:nxt])
-        return Shaped(face, [i.codepoint for i in infos], [p.x_advance for p in pos])
+        starts = sorted({i.cluster for i in infos})
+        sh = Shaped(face, [], [], [], [])
+        for start, group in groupby(zip(infos, pos), lambda g: g[0].cluster):
+            whole = text[start:next((c for c in starts if c > start), len(text))]
+            sh.clusters.append(whole)
+            pen, placed = 0, []
+            for info, p in group:
+                placed.append((info.codepoint, pen + p.x_offset, p.y_offset, p.x_advance))
+                pen += p.x_advance
+            if buf.direction == "rtl":
+                placed.reverse()  # marks after their letter, as readers of the PDF expect
+            sh.clusters += [""] * (len(placed) - 1)
+            pen, parts = 0, self._texts(font, face, [g for g, *_ in placed], whole)
+            for (gid, x, y, advance), part in zip(placed, parts):
+                sh.gids.append(gid)
+                sh.offsets.append((x - pen, y))
+                sh.advances.append(advance)
+                pen += advance
+                if not ef.to_unicode.get(gid):
+                    ef.to_unicode[gid] = part
+        return sh
 
-    def embed(self, doc: pymupdf.Document) -> None:
+    @staticmethod
+    def _texts(font: hb.Font, face: FontFace, gids: list[int], whole: str) -> list[str]:
+        """What each glyph of a cluster stands for, empty when that can't be told."""
+        if len(gids) == 1:
+            return [whole]
+        texts = [next((c for c in whole if font.get_nominal_glyph(ord(c)) == g), "") for g in gids]
+        # NFKC: Arabic fonts give their contextual shapes code points of their own
+        texts = [t or next((unicodedata.normalize("NFKC", chr(c)).strip() for c, g in metrics(face).cmap.items()
+                            if g == gid), "") for t, gid in zip(texts, gids)]
+        if texts.count("") == 1:
+            texts[texts.index("")] = "".join(c for c in whole if c not in "".join(texts))
+        return texts
+
+    def embed(self, doc: pymupdf.Document, check: Callable[[], None] = lambda: None) -> None:
         for ef in self.fonts.values():
+            check()
             _embed_font(doc, ef)
 
 
@@ -175,7 +209,7 @@ def _embed_font(doc: pymupdf.Document, ef: EmbeddedFont) -> None:
             data = fh.read()
         sub = TTFont(io.BytesIO(data))
         ef.remap = {g: g for g in range(len(m.advances))}
-        ef.to_unicode = {g: chr(cp) for cp, g in m.cmap.items()} | ef.to_unicode
+        ef.to_unicode = {g: chr(cp) for cp, g in m.cmap.items()} | {g: t for g, t in ef.to_unicode.items() if t}
     else:
         data, ef.remap, sub = _subset(ef.face, sorted(set(ef.to_unicode) | {0}))
     hmtx = sub["hmtx"].metrics
@@ -221,6 +255,34 @@ def _embed_font(doc: pymupdf.Document, ef: EmbeddedFont) -> None:
 def _num(v: float) -> str:
     s = f"{v:.3f}".rstrip("0").rstrip(".")
     return "0" if s in ("-0", "") else s
+
+
+def show(ef: EmbeddedFont, sh: Shaped, size: float, tracking: float = 0.0) -> tuple[list[str], float]:
+    """What goes between the brackets of a TJ to write the glyphs, and their advance in thousandths of the size.
+    tracking: added between letters, in the same unit."""
+    k = 1000 / metrics(ef.face).upem
+    items, total = [], 0.0
+    for a, b in pairwise([*(i for i, t in enumerate(sh.clusters) if t), len(sh.gids)]):
+        # the font has one text for each glyph, whatever it is part of
+        actual = sh.clusters[a] if "".join(ef.to_unicode.get(g, "") for g in sh.gids[a:b]) != sh.clusters[a] else ""
+        if actual:
+            items.append(f"] TJ /Span << /ActualText <FEFF{actual.encode('utf-16-be').hex().upper()}> >> BDC [")
+        for i in range(a, b):
+            code, (dx, dy) = ef.remap[sh.gids[i]], sh.offsets[i]
+            shift = dx * k if abs(dx * k) >= 0.5 else 0.0
+            if shift:
+                items.append(_num(-shift))
+            glyph = f"<{code:04X}>"
+            items += [f"] TJ {_num(dy * k * size / 1000)} Ts [", glyph, "] TJ 0 Ts ["] if dy else [glyph]
+            kern = sh.advances[i] * k - ef.widths[code] - shift + (tracking if i == b - 1 < len(sh.gids) - 1 else 0.0)
+            if abs(kern) >= 0.5:
+                items.append(_num(-kern))
+            else:
+                kern = 0.0
+            total += shift + ef.widths[code] + kern
+        if actual:
+            items.append("] TJ EMC [")
+    return items, total
 
 
 def _color(rgb, op: str) -> str:
@@ -298,10 +360,12 @@ def _except_inside(layout: PageLayout, px: float, w: float, h: float, m: pymupdf
     return " ".join(out) + " W* n"
 
 
-def erase_text(page: pymupdf.Page, chosen: Callable[[Glyph], bool], bands: list[pymupdf.Rect]) -> None:
-    """Removes the chosen glyphs; the bands meet them, and as little else as possible."""
+def erase_text(page: pymupdf.Page, chosen: Callable[[Glyph], bool], bands: list[pymupdf.Rect]) -> bool:
+    """Removes the chosen glyphs; the bands meet them, and as little else as possible.
+
+    False when other glyphs within the bands may be gone too."""
     if erase_glyphs(page, chosen, pdf_to_view(page, 0)):
-        return
+        return True
     # MuPDF can always do it, but it moves what follows in the same string and in stretched text
     doc = page.parent
     # MuPDF would also apply the redactions already marked on the page, and drop the links it meets
@@ -322,6 +386,7 @@ def erase_text(page: pymupdf.Page, chosen: Callable[[Glyph], bool], bands: list[
         if shared:
             doc.update_object(shared, listed)
         doc.xref_set_key(page.xref, "Annots", annots)
+    return False
 
 
 def _remove_text(page: pymupdf.Page, areas: PageAreas) -> None:
@@ -392,10 +457,23 @@ class PdfBuilder:
         src, pages, turns = self._source
         self.doc.set_metadata(src.metadata)
         new = {p: i for i, p in reversed(list(enumerate(pages)))}
+
+        def turn(i: int) -> pymupdf.Matrix:
+            """The page as displayed in the source -> as displayed here."""
+            out, w, h = self._pages[i], src[pages[i]].rect.width, src[pages[i]].rect.height
+            copied = out.layout is None or out.areas is not None
+            return [pymupdf.Matrix(1, 1), pymupdf.Matrix(0, 1, -1, 0, h, 0), pymupdf.Matrix(-1, 0, 0, -1, w, h),
+                    pymupdf.Matrix(0, -1, 1, 0, 0, w)][0 if copied else turns[i]]
+
+        def arrival(link: dict, target: int) -> pymupdf.Point:
+            to = links.place(src, link, target)
+            return to * turn(new[target]) if to else to  # no place given: the top left corner, however turned
+
         toc: list[list] = []
         for level, title, page, dest in src.get_toc(simple=False):
             if page - 1 in new:
-                dest = {"kind": pymupdf.LINK_GOTO, "to": dest.get("to") or pymupdf.Point(0, 0),
+                to = links.for_outline(self.doc[new[page - 1]], arrival(dest, page - 1))
+                dest = {"kind": pymupdf.LINK_GOTO, "to": to,
                         **{k: dest[k] for k in ("zoom", "collapse", "color", "bold", "italic") if k in dest}}
                 page = new[page - 1] + 1
             elif dest.get("kind") == pymupdf.LINK_URI:
@@ -407,31 +485,27 @@ class PdfBuilder:
             self.doc.set_toc(toc)
         for i, (p, out) in enumerate(zip(pages, self._pages)):
             copied = out.layout is None or out.areas is not None
-            w, h = src[p].rect.width, src[p].rect.height
-            turn = [pymupdf.Matrix(1, 1), pymupdf.Matrix(0, 1, -1, 0, h, 0), pymupdf.Matrix(-1, 0, 0, -1, w, h),
-                    pymupdf.Matrix(0, -1, 1, 0, 0, w)][0 if copied else turns[i]]
             page = self.doc[i]
-            # links are read as displayed, but written through a matrix that ignores rotation
-            turn *= ~pdf_to_view(page) * page.transformation_matrix
             for link in src[p].get_links():
                 target = link.get("page", -1)
-                if link["kind"] in (pymupdf.LINK_GOTO, pymupdf.LINK_NAMED):
+                if link["kind"] in links.INTERNAL:
                     # insert_pdf copies the links that stay inside the page
                     if not isinstance(target, int) or target not in new or copied and target == p:
                         continue
-                    to = link.get("to")
                     link = {"kind": pymupdf.LINK_GOTO, "from": link["from"], "page": new[target],
-                            "to": to if isinstance(to, pymupdf.Point) else pymupdf.Point(0, 0)}
+                            "to": links.for_link(self.doc[new[target]], arrival(link, target))}
                 elif copied:
                     continue
-                page.insert_link({**link, "from": link["from"] * turn})
+                page.insert_link({**link, "from": links.for_link(page, link["from"] * turn(i))})
 
-    def save(self, path: str) -> None:
-        self.fonts.embed(self.doc)
+    def save(self, path: str, check: Callable[[], None] = lambda: None) -> None:
+        """`check` is called between the steps, and may raise to stop."""
+        self.fonts.embed(self.doc, check)
         struct_doc = self.doc.get_new_xref()
         elems: list[int] = []
         nums = []
         for pno, out in enumerate(self._pages):
+            check()
             if out.layout is None:
                 continue
             page = self.doc[pno]
@@ -463,6 +537,7 @@ class PdfBuilder:
             self.doc.xref_set_key(cat, "Lang", f"({self.lang})")
         if self._source:
             self._restore_navigation()
+        check()
         self.doc.save(path, garbage=4, deflate=True, use_objstms=1)
 
     def _overlay(self, page: pymupdf.Page, out: _Output, struct_doc: int) -> tuple[list[str], list[int]]:
@@ -490,8 +565,9 @@ class PdfBuilder:
             ef.name = names[face]
 
         shown = [convert([v * px for v in r], to_pdf) for r in layout.original]
-        # without a clip, an image moved in the editor is still seen whole
-        clip = [] if erase_converted(page, shown) else [
+        # without a clip, an image moved in the editor is still seen whole; but what was erased is white,
+        # and would hide the background
+        clip = [] if erase_converted(page, shown) and not back else [
             *(f"{_num(x0)} {_num(y0)} {_num(x1 - x0)} {_num(y1 - y0)} re" for x0, y0, x1, y1 in shown), "W n"]
         before = [place, *back, "Q"] if back else []
         _surround(doc, page, "\n".join([*before, "q", *clip]), "\n".join(["Q", place, *content, "Q"]))
@@ -579,7 +655,6 @@ class PdfBuilder:
         y = H - ln.baseline * s
         for ri, run in enumerate(runs):
             ef = self.fonts.fonts[run.words[0][1].face]
-            upem = metrics(ef.face).upem
             space = ef.remap[self.fonts.space(ef.face)]
             out.append(f"/{ef.name} {_num(size)} Tf {3 if run.invisible else 0} Tr {_color(run.color, 'rg')}")
             x0 = run.words[0][0].origin_x * s
@@ -593,18 +668,9 @@ class PdfBuilder:
                     gap = (w.origin_x * s - pen) / unit
                     items.append(_num(-gap))
                     pen = w.origin_x * s
-                for i, (gid, adv) in enumerate(zip(sh.gids, sh.advances)):
-                    g = ef.remap[gid]
-                    items.append(f"<{g:04X}>")
-                    width = ef.widths[g]
-                    kern = adv * 1000 / upem - width
-                    if i < len(sh.gids) - 1:
-                        kern += w.tracking * s / unit
-                    if abs(kern) >= 0.5:
-                        items.append(_num(-kern))
-                    else:
-                        kern = 0
-                    pen += (width + kern) * unit
+                shown, width = show(ef, sh, size, w.tracking * s / unit)
+                items += shown
+                pen += width * unit
             if ri < len(runs) - 1:
                 items.append(f"<{space:04X}>")
             out.append("[" + "".join(_merge(items)) + "] TJ")

@@ -1,10 +1,13 @@
 """Tesseract adapter: image in, paragraphs/lines/words out."""
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
+import signal
 import subprocess
+import threading
 import xml.etree.ElementTree as ET
 
 import cv2
@@ -35,12 +38,37 @@ def check_tesseract(lang: str) -> None:
 MAX_SHEET = 30000  # px; Tesseract refuses images over 32767
 
 
+class _Terminated(BaseException):
+    pass
+
+
+@contextlib.contextmanager
+def _dying_together():
+    """A SIGTERM would end this process at once and leave Tesseract running."""
+    if threading.current_thread() is not threading.main_thread() or signal.getsignal(signal.SIGTERM) != signal.SIG_DFL:
+        yield
+        return
+
+    def stop(*_):
+        raise _Terminated  # subprocess.run kills its child on any exception
+
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    except _Terminated:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        os.kill(os.getpid(), signal.SIGTERM)
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+
 def _run(gray: np.ndarray, args: list[str]) -> str:
     ok, png = cv2.imencode(".png", gray)
     # more threads gain a tenth of the time for twice the work, and stall for minutes on a busy machine
     env = {**os.environ, "OMP_THREAD_LIMIT": "1"}
-    proc = subprocess.run(["tesseract", "stdin", "stdout", *args], input=png.tobytes(),
-                          capture_output=True, env=env)
+    with _dying_together():
+        proc = subprocess.run(["tesseract", "stdin", "stdout", *args], input=png.tobytes(),
+                              capture_output=True, env=env)
     if proc.returncode != 0:
         raise OcrError(proc.stderr.decode(errors="replace").strip())
     return proc.stdout.decode("utf-8")

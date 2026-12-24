@@ -1,5 +1,6 @@
 import os
 import shutil
+import time
 
 import pytest
 
@@ -8,7 +9,7 @@ os.environ.setdefault("PDFEDIT_LANG", "en")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 
 import pymupdf  # noqa: E402
-from PySide6.QtCore import QSettings, QTimer  # noqa: E402
+from PySide6.QtCore import QProcess, QSettings, QTimer  # noqa: E402
 
 from pdfedit.editor import pdfvac_tools as tools  # noqa: E402
 from pdfedit.editor.document import EditableDocument  # noqa: E402
@@ -35,12 +36,9 @@ def capable(monkeypatch):
     monkeypatch.setattr(tools, "remove_background_supported", lambda: True)
 
 
-def _run(job, doc=None, cancel=False):
+def _run(job, doc=None):
     run = tools.RunDialog(job, doc, "t")
-    if cancel:
-        run.process.started.connect(lambda: QTimer.singleShot(300, run.reject))
-    else:
-        run.process.finished.connect(run.accept)
+    run.process.finished.connect(run.accept)
     QTimer.singleShot(60000, run.reject)
     run.exec()
     return run
@@ -147,11 +145,40 @@ def test_ocr_makes_a_scan_searchable(tmp_path, pdf):
         assert len(result[0].get_text().split()) > 20
 
 
-def test_cancel_leaves_nothing_behind(tmp_path, pdf):
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_cancel_leaves_nothing_behind(tmp_path, pdf, monkeypatch):
+    script = tmp_path / "slow.py"
+    script.write_text("import subprocess, sys, time\n"
+                      "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+                      "print('running', child.pid)\ntime.sleep(60)\n")
+    monkeypatch.setattr(tools, "SCRIPT", script)
     (tmp_path / "a.pdf").write_bytes(pdf)
-    job = tools.Job(tmp_path / "a.pdf", ["--lang=eng", "--force-ocr"], "_ocr", None, tmp_path, False)
-    run = _run(job, cancel=True)
-    assert not run.succeeded and [p.name for p in tmp_path.iterdir()] == ["a.pdf"]
+    run = tools.RunDialog(tools.Job(tmp_path / "a.pdf", [], "_ocr", None, tmp_path, False), None, "t")
+    pids = []
+
+    def cancel():
+        if not pids and run.log.toPlainText().startswith("running"):
+            pids.extend([run.process.processId(), int(run.log.toPlainText().split()[1])])
+            assert all(map(_alive, pids))
+            run.reject()
+
+    run.process.readyReadStandardOutput.connect(cancel)
+    QTimer.singleShot(20000, run.reject)
+    run.exec()
+    assert pids and run._cancelled and not run.succeeded
+    assert run.process.state() == QProcess.ProcessState.NotRunning
+    deadline = time.monotonic() + 5
+    while any(map(_alive, pids)) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not any(map(_alive, pids))
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.pdf", "slow.py"]
     assert not os.path.exists(run._tmp.name)
 
 

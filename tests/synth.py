@@ -7,8 +7,9 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 import pymupdf
+import pytest
 
-from pdfedit.fonts import FontCatalog
+from pdfedit.fonts import DEFAULT_FAMILIES, FontCatalog
 
 BODY = (
     "The quick brown fox jumps over the lazy dog while the committee reviews "
@@ -20,6 +21,16 @@ BODY2 = (
     "Scanned documents are converted into real text, so that every paragraph "
     "can be edited, searched and copied like in the original file."
 )
+
+
+def installed(family: str) -> str:
+    """The family, or the most similar installed one with the four styles; skips the test without any."""
+    cat = FontCatalog.system()
+    alike = next((g for g in DEFAULT_FAMILIES if family in g), ())
+    for fam in (family, *alike, *(f for g in DEFAULT_FAMILIES for f in g)):
+        if fam in cat.families and all(cat.has_style(fam, b, i) for b in (False, True) for i in (False, True)):
+            return fam
+    pytest.skip("no common font family installed")
 
 
 @dataclass
@@ -53,6 +64,7 @@ def _wrap(text: str, font: pymupdf.Font, size: float, width: float) -> list[str]
 
 def make_born_digital(serif: str = "Times New Roman", sans: str = "Arial") -> tuple[bytes, Truth]:
     cat = FontCatalog.system()
+    serif, sans = installed(serif), installed(sans)
     fs, fsb, fsi = (cat.face(serif, b, i) for b, i in ((0, 0), (1, 0), (0, 1)))
     fh = cat.face(sans, True, False)
     fb = cat.face(sans, False, False)
@@ -140,6 +152,7 @@ def make_mixed() -> tuple[bytes, Truth]:
     fonts: dict[str, str] = {}
 
     def put(family, bold, italic, text, x, y, size, color=(0, 0, 0)):
+        family = installed(family)
         face = cat.face(family, bold, italic)
         name = fonts.setdefault(face.path, f"F{len(fonts)}")
         page.insert_font(fontname=name, fontfile=face.path)
@@ -152,7 +165,7 @@ def make_mixed() -> tuple[bytes, Truth]:
 
     put("Georgia", True, False, "Relazione annuale 2026", 60, 80, 20)
     y = 120
-    f = pymupdf.Font(fontfile=cat.face("Calibri", False, False).path)
+    f = pymupdf.Font(fontfile=cat.face(installed("Calibri"), False, False).path)
     for ln in _wrap(ITALIAN, f, 11, 220):
         put("Calibri", False, False, ln, 60, y, 11)
         y += 14
@@ -160,7 +173,7 @@ def make_mixed() -> tuple[bytes, Truth]:
     x = put("Calibri", True, False, "urgente", x, y + 6, 11, color=(0.8, 0.05, 0.05))
     put("Calibri", False, False, "da firmare.", x, y + 6, 11)
     y = 120
-    f = pymupdf.Font(fontfile=cat.face("Georgia", False, False).path)
+    f = pymupdf.Font(fontfile=cat.face(installed("Georgia"), False, False).path)
     for ln in _wrap(ENGLISH, f, 10, 220):
         put("Georgia", False, False, ln, 315, y, 10)
         y += 13

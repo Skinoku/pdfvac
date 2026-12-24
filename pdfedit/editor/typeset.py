@@ -8,7 +8,7 @@ import pymupdf
 
 from ..areas import pdf_to_view
 from ..fonts import FontCatalog, FontFace, metrics
-from ..writer import FontSet, Shaped, _color, _merge, _new_stream, _num, own_resources, resources_dict
+from ..writer import FontSet, Shaped, _color, _merge, _new_stream, _num, own_resources, resources_dict, show
 
 RGB = tuple[int, int, int]
 BREAK = "\u2028"  # a line end kept from the PDF, until the paragraph is edited
@@ -186,15 +186,7 @@ def write_lines(doc: pymupdf.Document, page: pymupdf.Page, lines: list[PlacedLin
             m = pymupdf.Matrix(1, 0, 0, -1, x, ln.baseline) * to_pdf
             out.append(f"/{ef.name} {_num(span.size)} Tf {_num(span.stretch * 100)} Tz {_color(span.color, 'rg')} "
                        + " ".join(_num(v) for v in (m.a, m.b, m.c, m.d, m.e, m.f)) + " Tm")
-            upem = metrics(ef.face).upem
-            items = []
-            for gid, adv in zip(sh.gids, sh.advances):
-                g = ef.remap[gid]
-                items.append(f"<{g:04X}>")
-                kern = adv * 1000 / upem - ef.widths[g]
-                if abs(kern) >= 0.5:
-                    items.append(_num(-kern))
-            out.append("[" + "".join(_merge(items)) + "] TJ")
+            out.append("[" + "".join(_merge(show(ef, sh, span.size)[0])) + "] TJ")
     out.append("ET Q")
     page.wrap_contents()
     xref = _new_stream(doc, "<< >>", "\n".join(out).encode())

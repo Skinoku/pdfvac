@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Callable
 
@@ -128,15 +129,17 @@ _ESCAPES = {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"b": b"\b", b"f": b"\f", b"\
 class Glyph:
     origin: pymupdf.Point
     visible: bool
+    char: int = 0  # Unicode
+    letter: pymupdf.Point | None = None  # of a mark: the origin of the letter it is on
 
 
 def glyphs_at(origins) -> Callable[[Glyph], bool]:
-    """Picks the glyphs at these places, within rounding."""
+    """Picks the glyphs at these places, within rounding, and the marks on them: extracted text has those elsewhere."""
     def cell(p) -> tuple[int, int]:
         return round(p[0] * 20), round(p[1] * 20)
 
     cells = {(x + i, y + j) for x, y in map(cell, origins) for i in (-1, 0, 1) for j in (-1, 0, 1)}
-    return lambda g: cell(g.origin) in cells
+    return lambda g: cell(g.origin) in cells or g.letter is not None and cell(g.letter) in cells
 
 
 class _Unsupported(Exception):
@@ -176,10 +179,17 @@ def _code_lengths(page: pymupdf.Page) -> dict[bytes, int]:
     return out
 
 
-def _glyphs(page: pymupdf.Page) -> list[Glyph]:
+def page_glyphs(page: pymupdf.Page) -> list[Glyph]:
     """Everything the page writes, in order."""
-    return [Glyph(pymupdf.Point(c[2]), span["type"] != 3 and span["opacity"] > 0)
-            for span in page.get_texttrace() for c in span["chars"] if c[1] >= 0]  # -1: the rest of a ligature
+    out = [Glyph(pymupdf.Point(c[2]), span["type"] != 3 and span["opacity"] > 0, c[0])
+           for span in page.get_texttrace() for c in span["chars"] if c[1] >= 0]  # -1: the rest of a ligature
+    marks = [unicodedata.category(chr(g.char)) == "Mn" for g in out]
+    for i in (i for i, mark in enumerate(marks) if mark):
+        # on either side: right-to-left text is written backwards
+        near = [next((out[j].origin for j in side if not marks[j]), None)
+                for side in (range(i - 1, -1, -1), range(i + 1, len(out)))]
+        out[i].letter = min((p for p in near if p), key=lambda p: abs(p - out[i].origin), default=None)
+    return out
 
 
 def _without(data: bytes, glyphs: list[Glyph], erased: list[bool], lengths: dict[bytes, int],
@@ -293,7 +303,7 @@ def erase_glyphs(page: pymupdf.Page, chosen: Callable[[Glyph], bool], view: pymu
     data = page.read_contents()
     if len(data) > MAX_CONTENT:
         return False
-    glyphs = _glyphs(page)
+    glyphs = page_glyphs(page)
     erased = [chosen(g) for g in glyphs]
     if any(erased):
         try:

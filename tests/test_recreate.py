@@ -1,6 +1,10 @@
+import io
+from pathlib import Path
+
 import numpy as np
 import pymupdf
 import pytest
+from fontTools.ttLib import TTFont
 
 from pdfedit import recreate
 from pdfedit.clearscan import Options, convert
@@ -77,3 +81,13 @@ def test_curve_fit_follows_the_points_and_survives_degenerate_ones():
     assert len(recreate._fit(np.column_stack([t, 2 * t]) * 100, False)) == 0  # straight
     zigzag = np.array([[0, 0], [40, 0], [0, 3], [40, 3], [0, 6]], float)
     assert np.abs(recreate._fit(zigzag, False)).max(initial=0) < 100
+
+
+def test_a_font_name_is_not_a_path(converted):
+    face = EditableDocument(converted[1]).recreated[0]
+    font = TTFont(face.path)
+    font["name"].setName("../../escaped", 6, 3, 1, 0x409)
+    buf = io.BytesIO()
+    font.save(buf)
+    made = recreate.load_face(buf.getvalue())
+    assert Path(made.path).parent == recreate._session_dir() and made.ps == "../../escaped"

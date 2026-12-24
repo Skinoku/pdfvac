@@ -11,6 +11,7 @@ import tempfile
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 import cv2
 import numpy as np
@@ -53,7 +54,7 @@ def load_face(data: bytes) -> FontFace:
     font = TTFont(io.BytesIO(data))
     name = font["name"].getDebugName
     ps = name(6)
-    path = _session_dir() / f"{ps}-{hashlib.sha256(data).hexdigest()[:12]}.ttf"
+    path = _session_dir() / f"{hashlib.sha256(data).hexdigest()}.ttf"  # the name comes from the PDF: it could be a path
     if not path.exists():
         path.write_bytes(data)
     style = font["OS/2"].fsSelection
@@ -389,12 +390,15 @@ def _merge(into: GlyphSet, other: GlyphSet, k: float) -> None:
     into.steps += [(a, b, d / k) for a, b, d in other.steps]
 
 
-def recreate(layouts: list[PageLayout]) -> list[FontFace]:
-    """Turns the pages' unidentified fonts into real ones, sharing each font across pages."""
+def recreate(layouts: list[PageLayout], check: Callable[[], None] = lambda: None) -> list[FontFace]:
+    """Turns the pages' unidentified fonts into real ones, sharing each font across pages.
+
+    `check` is called between the steps, and may raise to stop."""
     clusters: list[_Cluster] = []
     unknown = sorted((u for p in layouts for u in p.unknown), 
                      key=lambda u: (u.limit is not None, -sum(s.count for s in u.glyphs.shapes.values())))
     for u in unknown:
+        check()
         # by shape alone: against a wrong family, bold and italic were guesses
         options = [(*set_distance(u.glyphs, c.glyphs, 5 if u.limit is None else 2), c) for c in clusters]
         options = [o for o in options if o[0] < min(SAME_FONT, u.limit or SAME_FONT)]
@@ -411,6 +415,7 @@ def recreate(layouts: list[PageLayout]) -> list[FontFace]:
     names: dict[tuple[str, tuple[bool, bool]], str] = {}
     faces = []
     for c in clusters:
+        check()
         style = (c.lead.face.bold, c.lead.face.italic)
         digest = hashlib.sha256(b"".join(s.mean.tobytes() for _, s in sorted(c.glyphs.shapes.items()))).hexdigest()
         # the bold of a text font belongs to its family, so the editor's bold button finds it

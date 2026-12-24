@@ -1,6 +1,8 @@
 import pymupdf
 import pytest
 
+from pdfedit import arrange
+from pdfedit.areas import pdf_to_view
 from pdfedit.arrange import BLANK, Arrangement, PageRef, apply, export, open_source, parse_pages
 
 
@@ -101,3 +103,54 @@ def test_sources_can_be_images_but_not_locked_files(tmp_path):
     _doc("a").save(tmp_path / "locked.pdf", encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="x", owner_pw="y")
     with pytest.raises(ValueError):
         open_source(tmp_path / "locked.pdf")
+
+
+def _linked(named=False, rotation=0):
+    doc = _doc("a", "b", "c")
+    doc.xref_set_key(doc[2].xref, "Rotate", str(rotation))
+    doc = pymupdf.open("pdf", doc.tobytes())
+    doc[0].insert_link({"kind": pymupdf.LINK_GOTO, "page": 2, "from": pymupdf.Rect(10, 20, 60, 40),
+                        "to": pymupdf.Point(0, 0)})
+    link = doc[0].get_links()[0]["xref"]
+    target = f"[{doc[2].xref} 0 R /XYZ 100 300 0]"
+    if named:
+        doc.xref_set_key(doc.pdf_catalog(), "Dests", f"<< /there {target} >>")
+        target = "/there"
+    doc.xref_set_key(link, "A", f"<< /S /GoTo /D {target} >>")
+    return pymupdf.open("pdf", doc.tobytes())
+
+
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("rotation", [0, 90])
+@pytest.mark.parametrize("order", [[2, 1, 0], [0, 1, 2], [0, 2]])
+def test_links_between_copied_pages_survive_any_order(tmp_path, named, rotation, order):
+    src = _linked(named, rotation)
+    where = pymupdf.Point(100, 300) * pdf_to_view(src[2])
+    ar = Arrangement(src)
+    built = ar.build([PageRef(0, p) for p in order])
+    other = _doc("x")
+    ar = Arrangement(other)
+    ar.insert_document(src, order, 1)
+    apply(other, ar.pages, ar.sources)
+    for doc, first in ((built, 0), (other, 1)):
+        doc = pymupdf.open("pdf", doc.tobytes())
+        link, = doc[first + order.index(0)].get_links()
+        assert link["page"] == first + order.index(2)
+        assert tuple(link["from"]) == pytest.approx((10, 20, 60, 40), abs=0.1)
+        if rotation and not named and order == [0, 1, 2]:
+            continue  # copied by insert_pdf itself, which misplaces these
+        assert tuple(link["to"]) == pytest.approx(tuple(where), abs=0.1)
+
+
+def test_links_to_pages_left_out_are_dropped():
+    assert not Arrangement(_linked()).build([PageRef(0, 0), PageRef(0, 1)])[0].get_links()
+
+
+def test_writing_never_follows_a_planted_link(tmp_path, monkeypatch):
+    victim, target = tmp_path / "victim", tmp_path / "out.pdf"
+    victim.write_bytes(b"mine")
+    monkeypatch.setattr(arrange.secrets, "token_hex", lambda n: "guessed")
+    (tmp_path / ".guessed.part").symlink_to(victim)
+    with pytest.raises(FileExistsError):
+        arrange.replace_file(target, b"data")
+    assert victim.read_bytes() == b"mine" and not target.exists()

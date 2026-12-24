@@ -5,7 +5,8 @@ from PIL import Image
 from pdfedit.editor.document import EditableDocument
 from pdfedit.editor.typeset import BREAK, Frame, Para, Span, flatten
 
-from .synth import make_born_digital, make_mixed
+from .conftest import needs_families
+from .synth import installed, make_born_digital, make_mixed
 
 
 @pytest.fixture
@@ -52,7 +53,7 @@ def test_edit_reflows_and_touches_nothing_else(mixed):
     mixed.replace_block(b, _restyled(b, new.strip()))
     edited = _block(mixed, "Nuovo testo")
     assert edited.text == new.strip()
-    assert edited.paras[0].spans[0].face.family == "Georgia"
+    assert edited.paras[0].spans[0].face.family == installed("Georgia")
     assert edited.rect.x0 == pytest.approx(b.rect.x0, abs=0.5)
     assert max(ln.rect.x1 for ln in edited.lines) <= b.rect.x0 + b.frame.width + 0.5
     assert {x.text for x in mixed.blocks(0)} - {edited.text} == others
@@ -199,6 +200,7 @@ def test_rotated_and_offset_pages(rotation, crop):
     assert nb.lines[0].baseline == pytest.approx(b.lines[0].baseline, abs=1)
 
 
+@needs_families("Georgia")  # kerning counts too
 def test_horizontal_scale_and_word_spacing_read_back(mixed):
     s = _block(mixed, "Relazione").paras[0].spans[0]
     text = "Testo stretto con spazi larghi"

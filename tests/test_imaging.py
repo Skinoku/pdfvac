@@ -36,3 +36,10 @@ def test_paper_color_on_pure_white_page():
     gray = _text_lines()
     rgb = cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB)
     assert imaging.paper_color(rgb, gray) == (255, 255, 255)
+
+
+def test_two_level_and_blank_pages():
+    page = np.full((50, 50), 255, np.uint8)
+    assert not imaging.binarize(page).any()
+    page[:10] = 0
+    assert (imaging.binarize(page) == (page == 0)).all()

@@ -213,6 +213,7 @@ class MainWindow(QMainWindow):
 
     def _editing_changed(self, editing: bool) -> None:
         self.format_bar.setEnabled(editing)
+        self._update_state()
 
     def _show_format(self, fmt: QTextCharFormat, align: str) -> None:
         f = fmt.font()
@@ -363,7 +364,8 @@ class MainWindow(QMainWindow):
         return self._save_to(Path(path))
 
     def _save_to(self, path: Path) -> bool:
-        self.view.commit_edit()
+        if not self.view.commit_edit():
+            return False
         try:
             self.doc.save(path)
         except Exception as e:  # noqa: BLE001
@@ -379,7 +381,9 @@ class MainWindow(QMainWindow):
             return
         if self.view.undo_text():
             return
-        self.view.commit_edit()  # its block may not exist any more after the step
+        if not self.view.commit_edit():  # its block may not exist any more after the step
+            self.view.editor.put_back()  # the only way out of a move that can't be done
+            return
         if self.doc:
             self._changed(self.doc.undo())
 
@@ -389,8 +393,7 @@ class MainWindow(QMainWindow):
             return
         if self.view.redo_text():
             return
-        self.view.commit_edit()
-        if self.doc:
+        if self.view.commit_edit() and self.doc:
             self._changed(self.doc.redo())
 
     def _changed(self, pno: int | None) -> None:
@@ -401,7 +404,8 @@ class MainWindow(QMainWindow):
             self.view.refresh(pno)
 
     def _confirm_discard(self) -> bool:
-        self.view.commit_edit()
+        if not self.view.commit_edit():
+            return False
         if not self.doc or not self.doc.modified:
             return True
         ans = QMessageBox.question(self, tr("unsaved_title"), tr("unsaved_text", name=self.doc.name),
@@ -437,7 +441,8 @@ class MainWindow(QMainWindow):
     def organize(self) -> None:
         if not self.doc or self._job:
             return
-        self.view.commit_edit()
+        if not self.view.commit_edit():
+            return
         dialog = Organizer(self.doc.doc, self.doc.name, self)
         if not dialog.exec():
             return
@@ -452,7 +457,8 @@ class MainWindow(QMainWindow):
     def run_tool(self, dialog_class: type[ToolDialog]) -> None:
         if self._job:
             return
-        self.view.commit_edit()
+        if not self.view.commit_edit():
+            return
         dialog = dialog_class(self.doc, self)
         if not dialog.exec():
             return
@@ -465,7 +471,7 @@ class MainWindow(QMainWindow):
     # --- ClearScan -----------------------------------------------------------------------
 
     def clearscan(self) -> None:
-        if not self.doc or self._job:
+        if not self.doc or self._job or not self.view.commit_edit():
             return
         dialog = ClearScanDialog(self)
         if not dialog.exec():
@@ -496,7 +502,8 @@ class MainWindow(QMainWindow):
         self._run_clearscan(pages if any(False in s for s in states) else None)
 
     def _run_clearscan(self, areas: list[PageAreas] | None = None) -> None:
-        self.view.commit_edit()
+        if not self.view.commit_edit():
+            return
         tmpdir = Path(tempfile.mkdtemp(prefix="pdfedit-"))
         src, dst = tmpdir / "source.pdf", tmpdir / "editable.pdf"
         src.write_bytes(self.doc.doc.tobytes(garbage=1))

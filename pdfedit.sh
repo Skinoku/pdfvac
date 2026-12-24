@@ -26,7 +26,20 @@ if [[ ! -x "$py" ]]; then
     "$base" -m venv "$venv"
 fi
 
-if ! "$py" -c 'import pymupdf, PySide6.QtWidgets, numpy, cv2, fontTools, uharfbuzz, yaml, PIL, ocrmypdf, pikepdf' 2>/dev/null; then
+dependencies_ok() {
+    "$py" - "$root/requirements-pdfedit.txt" 2>/dev/null <<'EOF'
+import sys
+from importlib.metadata import version
+
+import pymupdf, PySide6.QtWidgets, numpy, cv2, fontTools, uharfbuzz, yaml, PIL, ocrmypdf, pikepdf
+from packaging.requirements import Requirement
+
+with open(sys.argv[1]) as f:
+    wanted = [Requirement(line.strip()) for line in f if line.strip()]
+sys.exit(not all(r.specifier.contains(version(r.name), prereleases=True) for r in wanted))
+EOF
+}
+if ! dependencies_ok; then
     echo "Installing Python dependencies into $venv"
     "$py" -m pip install --upgrade pip >/dev/null
     "$py" -m pip install -r "$root/requirements-pdfedit.txt"

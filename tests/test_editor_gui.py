@@ -11,7 +11,7 @@ QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 
 from PIL import Image  # noqa: E402
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl  # noqa: E402
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QIcon, QKeyEvent, QTextCursor  # noqa: E402
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QIcon, QKeyEvent, QMouseEvent, QTextCursor  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from pdfedit import clearscan  # noqa: E402
@@ -21,7 +21,7 @@ from pdfedit.editor.document import EditableDocument  # noqa: E402
 from pdfedit.editor.typeset import BREAK  # noqa: E402
 from pdfedit.editor.view import BlockOverlay, ImageOverlay  # noqa: E402
 
-from .synth import make_born_digital, make_mixed  # noqa: E402
+from .synth import installed, make_born_digital, make_mixed  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -112,7 +112,7 @@ def test_bold_and_size_from_toolbar(win, app):
     view.commit_edit()
     block = next(b for b in win.doc.blocks(0) if b.text.startswith("Each"))
     first = block.paras[0].spans[0]
-    assert first.text.strip() == "Each" and first.face.bold and first.face.family == "Georgia" and first.size == 14
+    assert first.text.strip() == "Each" and first.face.bold and first.face.family == installed("Georgia") and first.size == 14
     assert not block.paras[0].spans[1].face.bold and block.paras[0].spans[1].size == 10
 
 
@@ -451,3 +451,71 @@ def test_pages_out_of_sight_do_not_keep_their_pixels(win, app, monkeypatch):
         app.processEvents()
         assert page.pixels()
     assert sum(bool(p.pixels()) for p in view.pages) <= 4
+
+
+def test_undo_is_available_as_soon_as_a_box_opens(win, app):
+    view = _load(win, app, _hello())
+    assert not win.a_undo.isEnabled()
+    _edit(view, win.doc.blocks(0)[0])
+    assert win.a_undo.isEnabled() and win.a_redo.isEnabled()
+    view.commit_edit()
+    assert not win.a_undo.isEnabled()
+
+
+def test_drawing_areas_leaves_the_text_tool(win, app):
+    view = _load(win, app, _hello())
+    win.a_tool_text.trigger()
+    view.begin_areas(True)
+    _click(view, QPointF(300, 400))
+    assert view.editor is None and view.tool == "edit" and win.a_tool_edit.isChecked()
+
+
+def test_an_image_can_be_made_only_taller(win, app):
+    view = _load(win, app, make_born_digital()[0])
+    ov = _overlay(view, ImageOverlay, lambda o: True)
+    _click(view, ov.rect().center())
+    old = ov.img.rect
+    a = ov._handle().center()
+    a, b = (view.mapFromScene(view.pages[0].layer.mapToScene(p)) for p in (a, a + QPointF(0, 40)))
+    left, shift = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.ShiftModifier
+    QTest.mousePress(view.viewport(), left, shift, a)
+    app.sendEvent(view.viewport(), QMouseEvent(QEvent.Type.MouseMove, QPointF(b), view.viewport().mapToGlobal(QPointF(b)),
+                                               Qt.MouseButton.NoButton, left, shift))
+    QTest.mouseRelease(view.viewport(), left, shift, b)
+    new = win.doc.images(0)[0].rect
+    assert new.height == pytest.approx(old.height + 40, abs=2) and new.width == pytest.approx(old.width, abs=0.5)
+
+
+def test_text_that_cannot_be_written_stays_open(win, app, tmp_path, monkeypatch):
+    view = _load(win, app, _hello())
+    errors = []
+    view.failed.disconnect()
+    view.failed.connect(errors.append)
+    win.doc.path = tmp_path / "t.pdf"
+    _edit(view, win.doc.blocks(0)[0])
+    editor = view.editor
+    editor.text.textCursor().insertText("\U000e8fff")
+    typed = editor.text.document().toPlainText()
+    before = win.doc
+    for action in (view.commit_edit, win.save, lambda: win.open(tmp_path / "other.pdf"), win.close, win.organize,
+                   win.clearscan):
+        errors.clear()
+        assert not action()
+        assert len(errors) == 1 and view.editor is editor
+        assert editor.text.document().toPlainText() == typed
+    assert win.doc is before and win.isVisible() and not (tmp_path / "t.pdf").exists()
+    win.undo()
+    assert view.commit_edit() and view.editor is None and not win.doc.modified
+
+
+def test_a_move_that_cannot_be_done_can_be_undone(win, app, monkeypatch):
+    view = _load(win, app, _hello())
+    view.failed.disconnect()
+    monkeypatch.setattr(win.doc, "replace_block", lambda *a: 1 / 0)
+    _edit(view, win.doc.blocks(0)[0])
+    view.editor.moveBy(20, 20)
+    view.editor.moved = True
+    assert not view.commit_edit()
+    win.undo()
+    assert view.editor.pos() == view.editor.origin
+    assert view.commit_edit() and view.editor is None

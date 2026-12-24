@@ -331,7 +331,8 @@ class ImageOverlay(QGraphicsRectItem):
             event.ignore()
             return
         draggable = self.isSelected() or not self.page_sized
-        view.commit_edit()
+        if not view.commit_edit():
+            return
         self.scene().clearSelection()
         self.setSelected(True)
         self.setFocus()
@@ -371,7 +372,8 @@ class ImageOverlay(QGraphicsRectItem):
             self.scene().removeItem(self._hole)
             self._hole = None
         r = self.rect()
-        if (r.topLeft() - orig.topLeft()).manhattanLength() > 0.2 or abs(r.width() - orig.width()) > 0.2:
+        if (r.topLeft() - orig.topLeft()).manhattanLength() > 0.2 or abs(r.width() - orig.width()) > 0.2 \
+                or abs(r.height() - orig.height()) > 0.2:
             view, page = self.page.view, self.page
             index = view.doc.images(page.pno).index(self.img)
             view.apply(lambda: view.doc.move_image(
@@ -545,6 +547,14 @@ class TextFrame(QGraphicsRectItem):
     def mouseReleaseEvent(self, event):
         self._drag = None
 
+    def put_back(self) -> None:
+        """Undoes moving and resizing."""
+        self.setPos(self.origin)
+        self.width = self.frame.width
+        self.text.document().setTextWidth(self.width * S)
+        self._fit()
+        self.moved = False
+
     def result(self) -> tuple[list[Para], Frame]:
         if self._pending:
             self.release_pending()
@@ -631,11 +641,16 @@ class PageView(QGraphicsView):
 
     def apply(self, change, pno: int) -> None:
         """Runs a backend change and refreshes the page, reporting failures instead of crashing."""
+        self._try(change)
+        self.refresh(pno)
+
+    def _try(self, change) -> bool:
         try:
             change()
         except Exception as e:  # noqa: BLE001 - shown to the user, document state is restored
             self.failed.emit(str(e))
-        self.refresh(pno)
+            return False
+        return True
 
     # --- zoom ----------------------------------------------------------------------------
 
@@ -670,7 +685,8 @@ class PageView(QGraphicsView):
     # --- images --------------------------------------------------------------------------
 
     def add_image(self, path: str) -> None:
-        self.commit_edit()
+        if not self.commit_edit():
+            return
         self.tool_requested("edit")
         page = self.pages[self.current_page()]
         c = page.layer.mapFromScene(self.mapToScene(self.viewport().rect().center()))
@@ -691,7 +707,8 @@ class PageView(QGraphicsView):
     # --- text editing --------------------------------------------------------------------
 
     def begin_edit(self, page: PageItem, block: TextBlock, pos: QPointF) -> None:
-        self.commit_edit()
+        if not self.commit_edit():
+            return
         block = next((b for b in self.doc.blocks(page.pno) if b.rect == block.rect), block)
         page.invalidate(hidden=block)
         for child in page.overlays():
@@ -701,7 +718,8 @@ class PageView(QGraphicsView):
 
     def begin_new_text(self, page: PageItem, pos: QPointF) -> None:
         """pos: on the page as displayed."""
-        self.commit_edit()
+        if not self.commit_edit():
+            return
         face, size, color = self._default_style(page.pno)
         right = self.doc.page_rect(page.pno).width - 36
         frame = Frame(x0=pos.x(), width=max(60.0, min(240.0, right - pos.x())), first_baseline=pos.y() + size,
@@ -765,24 +783,32 @@ class PageView(QGraphicsView):
         cur.mergeBlockFormat(bf)
         self.editor.text.setFocus()
 
-    def commit_edit(self) -> None:
-        ed, self.editor = self.editor, None
+    def commit_edit(self) -> bool:
+        """Closes the text box, if any. False when its text can't be written: then it stays open."""
+        ed = self.editor
         if ed is None:
-            return
-        page = ed.page
-        changed = ed.changed
-        paras, frame = ed.result()
+            return True
+        page, changed = ed.page, ed.changed
+
+        def write() -> None:
+            paras, frame = ed.result()
+            if ed.block is None:
+                self.doc.add_text(page.pno, paras, frame)
+            else:
+                self.doc.replace_block(ed.block, paras, frame)
+
+        if changed and not self._try(write):
+            return False
+        self.editor = None
         self.scene().removeItem(ed)
         self.editingChanged.emit(False)
-        if not changed:
+        if changed:
+            self.refresh(page.pno)
+        else:
             page.invalidate()
             for child in page.overlays():
                 child.show()
-            return
-        if ed.block is None:
-            self.apply(lambda: self.doc.add_text(page.pno, paras, frame), page.pno)
-        else:
-            self.apply(lambda: self.doc.replace_block(ed.block, paras, frame), page.pno)
+        return True
 
     def undo_text(self) -> bool:
         if self.editor and self.editor.text.document().isUndoAvailable():
@@ -802,6 +828,7 @@ class PageView(QGraphicsView):
 
     def begin_areas(self, base: bool) -> AreaMode:
         self.commit_edit()
+        self.tool_requested("edit")
         self.end_areas()
         self.scene().clearSelection()
         self.areas = AreaMode(self, base)
@@ -830,7 +857,8 @@ class PageView(QGraphicsView):
 
     def mousePressEvent(self, event):
         if self.editor and not self.editor.sceneBoundingRect().contains(self.mapToScene(event.position().toPoint())):
-            self.commit_edit()
+            if not self.commit_edit():
+                return
         if self.tool == "add_text" and event.button() == Qt.MouseButton.LeftButton:
             sp = self.mapToScene(event.position().toPoint())
             for page in self.pages:

@@ -629,10 +629,15 @@ def _convert(src: Path, dst: Path, opts: Options, catalog: FontCatalog, pages: l
         if progress:
             progress(len(results), len(pages))
 
-    recreated = recreate.recreate([r[1] for _, r in sorted(results.items()) if r[1] is not None])
+    def check() -> None:
+        if cancelled and cancelled():
+            raise Cancelled
+
+    recreated = recreate.recreate([r[1] for _, r in sorted(results.items()) if r[1] is not None], check)
     builder = PdfBuilder(catalog, opts.lang)
     stats = {"converted": 0, "copied": 0, "recreated": len(recreated)}
     for pno in pages:
+        check()
         _, layout, turns, w, h = results[pno]
         if layout is None:
             builder.copy_page(doc, pno)
@@ -644,7 +649,7 @@ def _convert(src: Path, dst: Path, opts: Options, catalog: FontCatalog, pages: l
             builder.add_page(layout, w, h)
             stats["converted"] += 1
     builder.carry_over(doc, pages, [results[p][2] for p in pages])
-    builder.save(str(dst))
+    builder.save(str(dst), check)
     return stats
 
 

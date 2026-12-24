@@ -40,7 +40,7 @@ def white_balance(rgb: np.ndarray, paper: RGB) -> np.ndarray:
 
 def binarize(norm: np.ndarray) -> np.ndarray:
     t, _ = cv2.threshold(norm, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    return norm < min(t, 200)
+    return (norm <= t) & (norm < 200)
 
 
 def skew_angle(ink: np.ndarray, max_deg: float = 5.0) -> float:

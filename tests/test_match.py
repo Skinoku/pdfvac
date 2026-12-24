@@ -49,7 +49,7 @@ def test_paragraph_without_measurable_ink_still_gets_a_size():
 
 def test_a_slant_needs_evidence(monkeypatch):
     cat = FontCatalog.system()
-    if not cat.has_style("Arial", False, True):
+    if "Arial" not in cat.families or not cat.has_style("Arial", False, True):
         pytest.skip("Arial not installed")
     gray, words, _ = _scan_line(cat.face("Arial", False, False), 46, "02/03/2028")
     dark, line = (255 - gray).astype(np.float32) / 255, Line(words, (0, 0, gray.shape[1], gray.shape[0]))

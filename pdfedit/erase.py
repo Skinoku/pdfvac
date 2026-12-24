@@ -39,6 +39,8 @@ def _erase_bilevel(doc: pymupdf.Document, xref: int, erased: np.ndarray) -> bool
 
 
 def _erase_pixels(doc: pymupdf.Document, xref: int, erased: np.ndarray) -> bool:
+    if doc.xref_get_key(xref, "Mask")[0] == "array":  # a range of colours that is transparent: rewriting shifts them
+        return False
     jpeg = "DCTDecode" in doc.xref_get_key(xref, "Filter")[1]
     pix = pymupdf.Pixmap(doc, xref)
     if pix.alpha:
@@ -59,8 +61,6 @@ def _erase_pixels(doc: pymupdf.Document, xref: int, erased: np.ndarray) -> bool:
         doc.update_stream(xref, px.tobytes(), compress=True)
     for key, value in (("ColorSpace", space), ("BitsPerComponent", "8"), ("Decode", "null"), ("DecodeParms", "null")):
         doc.xref_set_key(xref, key, value)
-    if doc.xref_get_key(xref, "Mask")[0] == "array":  # a range of the old colours that is transparent
-        doc.xref_set_key(xref, "Mask", "null")
     return True
 
 

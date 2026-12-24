@@ -1,3 +1,9 @@
+import os
+import signal
+import subprocess
+import sys
+import time
+
 import numpy as np
 import pytest
 
@@ -112,3 +118,22 @@ def test_time_whose_colon_was_misread(read, dots, text):
     word = Word(read, (5, 20, 82, 46), 60)
     ocr.fix_times([Paragraph([Line([word], word.box)], word.box)], ink)
     assert word.text == text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_a_stopped_worker_takes_tesseract_with_it(tmp_path):
+    fake = tmp_path / "tesseract"
+    fake.write_text('#!/bin/sh\necho $$ > "$PIDFILE"\nexec sleep 60\n')
+    fake.chmod(0o755)
+    pidfile = tmp_path / "pid"
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "PIDFILE": str(pidfile)}
+    worker = subprocess.Popen([sys.executable, "-c", "import numpy as np\nfrom pdfedit import ocr\n"
+                               "ocr._run(np.zeros((9, 9), np.uint8), [])"], env=env)
+    deadline = time.monotonic() + 20
+    while not (pidfile.exists() and pidfile.read_text().strip()) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    pid = int(pidfile.read_text())
+    worker.terminate()
+    assert worker.wait(5) == -signal.SIGTERM
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)

@@ -83,3 +83,15 @@ def test_short_words_of_an_old_text_layer_are_removed_whole(rotate):
     page = page.parent.reload_page(page)
     _remove_text(page, PageAreas(False, ((0, 0, 250, 842),)))
     assert [w[4] for w in page.get_text("words")] == ["resta"]
+
+
+def test_transparent_colours_are_left_to_the_clip():
+    img = Image.new("RGB", (400, 200), (40, 40, 40))
+    img.paste((0, 255, 0), (200, 50, 400, 150))
+    page = _page(img, "PNG")
+    doc, xref = page.parent, page.get_images()[0][0]
+    doc.xref_set_key(xref, "Mask", "[0 0 255 255 0 0]")
+    page = doc.reload_page(page)
+    before = page.get_pixmap().samples
+    assert not erase_converted(page, _shown(page))
+    assert page.get_pixmap().samples == before

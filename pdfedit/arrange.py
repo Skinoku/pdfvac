@@ -5,11 +5,14 @@ The set of operations follows PDF Arranger (https://github.com/pdfarranger/pdfar
 from __future__ import annotations
 
 import os
+import secrets
 from dataclasses import dataclass, replace
 from itertools import groupby
 from pathlib import Path
 
 import pymupdf
+
+from . import links
 
 BLANK = -1
 
@@ -138,6 +141,7 @@ class Arrangement:
         """A new document with these pages."""
         out = pymupdf.open()
         _append(out, refs, self.sources)
+        _restore_links(out, refs, self.sources)
         for page, ref in zip(out, refs):
             _turn(page, ref)
         return out
@@ -163,6 +167,7 @@ def apply(doc: pymupdf.Document, refs: list[PageRef], sources: list[pymupdf.Docu
                 order.append(ref.page)
             used.add(ref.page)
     doc.select(order)
+    _restore_links(doc, refs, [None, *sources[1:]])
     for i, ref in enumerate(refs):
         _turn(doc[i], ref)
 
@@ -185,14 +190,16 @@ def _write(doc: pymupdf.Document, path: Path) -> None:
 def replace_file(path: Path, data: bytes) -> None:
     """Writes the file all at once, keeping its permissions and any symbolic link to it."""
     path = path.resolve()
-    partial = path.with_name(f".{path.name[:100]}.{os.getpid()}.part")
+    partial = path.with_name(f".{secrets.token_hex(8)}.part")
     mode = path.stat().st_mode & 0o777 if path.exists() else None
+    # created with the final permissions: a private file is never readable, not even while it is written;
+    # O_EXCL: in a shared folder, never through a link someone else put there
+    fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666 if mode is None else mode)
     try:
-        # created with the final permissions: a private file is never readable, not even while it is written
-        with open(os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666 if mode is None else mode), "wb") as f:
+        with open(fd, "wb") as f:
+            if mode is not None:
+                partial.chmod(mode)
             f.write(data)
-        if mode is not None:
-            partial.chmod(mode)
         partial.replace(path)
     except BaseException:
         partial.unlink(missing_ok=True)
@@ -211,6 +218,29 @@ def _append(doc: pymupdf.Document, refs: list[PageRef], sources: list[pymupdf.Do
                 n += 1
             doc.insert_pdf(sources[ref.source], from_page=ref.page, to_page=ref.page + n - 1)
         i += n
+
+
+def _restore_links(doc: pymupdf.Document, refs: list[PageRef], sources: list[pymupdf.Document | None]) -> None:
+    """Adds the links insert_pdf leaves out: those between separate runs, and the named ones.
+
+    Pages without a source keep their own. To be called before the pages are turned."""
+    runs, rows = [0] * len(refs), {}
+    for i, ref in enumerate(refs):
+        rows.setdefault((ref.source, ref.page), []).append(i)
+        if i:
+            last = refs[i - 1]
+            runs[i] = runs[i - 1] + ((ref.source, ref.page) != (last.source, last.page + 1))
+    for i, ref in enumerate(refs):
+        source = None if ref.source == BLANK else sources[ref.source]
+        for link in source[ref.page].get_links() if source else ():
+            targets = rows.get((ref.source, link.get("page")), [])
+            if link["kind"] not in links.INTERNAL or not targets \
+                    or link["kind"] == pymupdf.LINK_GOTO and any(runs[t] == runs[i] for t in targets):
+                continue
+            target = min(targets, key=lambda t: abs(t - i))
+            to = links.place(source, link, link["page"])
+            doc[i].insert_link({"kind": pymupdf.LINK_GOTO, "from": links.for_link(doc[i], link["from"]), "page": target,
+                                "to": links.for_link(doc[target], to), "zoom": link.get("zoom") or 0})
 
 
 def _turn(page: pymupdf.Page, ref: PageRef) -> None:

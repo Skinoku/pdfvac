@@ -7,7 +7,7 @@ import pytest
 from pdfedit import clearscan
 from pdfedit.clearscan import Cancelled, Options, convert
 
-from .conftest import needs_tesseract
+from .conftest import needs_families, needs_tesseract
 from .synth import evaluate, make_born_digital, make_mixed, scan
 
 
@@ -37,6 +37,7 @@ def test_single_column(tmp_path):
     assert out.stat().st_size < src.stat().st_size / 5
 
 
+@needs_families("Georgia", "Calibri")
 @needs_tesseract("ita", "eng")
 def test_columns_table_low_resolution(tmp_path):
     pdf, truth = make_mixed()
@@ -115,3 +116,23 @@ def test_workers_are_limited_by_free_memory(monkeypatch):
     for free, jobs in ((100, 1), (3 * clearscan.PAGE_MEMORY, 3), (10 ** 6, 8)):
         assert clearscan._default_jobs(20) == jobs
     assert clearscan._default_jobs(2) == 2
+
+
+@pytest.mark.parametrize("step", ["recreate", "save"])
+def test_cancelling_after_the_last_page_writes_nothing(tmp_path, monkeypatch, step):
+    src, out = tmp_path / "s.pdf", tmp_path / "o.pdf"
+    doc = pymupdf.open()
+    doc.new_page()
+    doc.save(src)
+    stop = []
+    real = getattr(clearscan.recreate, "recreate") if step == "recreate" else clearscan.PdfBuilder.save
+
+    def late(*args):
+        stop.append(True)
+        return real(*args)
+    monkeypatch.setattr(*((clearscan.recreate, "recreate") if step == "recreate" else (clearscan.PdfBuilder, "save")), late)
+    monkeypatch.setattr(clearscan.ocr, "check_tesseract", lambda lang: None)
+    monkeypatch.setattr(clearscan, "_parallel", lambda tasks, *a: ((t[1], None, 0, 0, 0) for t in tasks))
+    with pytest.raises(Cancelled):
+        convert(src, out, Options(), cancelled=lambda: bool(stop))
+    assert not out.exists()

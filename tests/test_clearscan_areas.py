@@ -9,7 +9,7 @@ from pdfedit.areas import PageAreas, pdf_to_view, text_centre, visible_box
 from pdfedit.clearscan import Options, _clip_rules, _merge_cells, _Zone, convert
 from pdfedit.model import Line, Paragraph, Rule, Word
 
-from .conftest import needs_tesseract
+from .conftest import needs_families, needs_tesseract
 from .synth import make_mixed, scan
 
 H = 842
@@ -132,6 +132,7 @@ def test_scanned_ink_matches_the_weight_of_the_original():
     assert got / want == pytest.approx(1, abs=0.12)
 
 
+@needs_families("Georgia", "Calibri")
 @needs_tesseract("ita", "eng")
 def test_untouched_area_keeps_its_pixels_and_text(tmp_path):
     src = _source(tmp_path, ocr_layer=True)

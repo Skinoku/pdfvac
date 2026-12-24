@@ -1,6 +1,7 @@
 """PDFs written by other programs, and files that must survive editing and saving."""
 import io
 import os
+import unicodedata
 
 import pymupdf
 import pytest
@@ -334,3 +335,56 @@ def test_lines_that_do_not_start_at_the_left_stay_in_place(align):
     doc.replace_block(block, block.paras)
     after = {round(ln.baseline): ln.rect.x0 for b in doc.blocks(0) for ln in b.lines}
     assert after == pytest.approx(before, abs=1)
+
+
+def test_an_edit_that_would_lose_hidden_words_is_refused():
+    form = _pdf()
+    form[0].insert_text((72, 100), "Visible words", fontsize=12)
+    form[0].insert_text((80, 103), "Hidden", fontsize=16, render_mode=3)
+    src = _pdf()
+    src[0].show_pdf_page(src[0].rect, form, 0)  # text in a form can only be erased by area
+    doc = _open(src)
+    before = doc.doc[0].get_pixmap().samples
+    with pytest.raises(ValueError, match="losing"):
+        doc.replace_block(doc.blocks(0)[0], _para(doc, "Edited"))
+    assert sorted(_words(doc)) == ["Hidden", "Visible", "words"] and not doc.can_undo()
+    assert doc.doc[0].get_pixmap().samples == before
+
+
+def test_fake_bold_inside_a_form_can_be_edited():
+    form = _pdf()
+    for dx in (0, 0.3):
+        form[0].insert_text((72 + dx, 100), "Letterhead", fontsize=12)
+    src = _pdf()
+    src[0].show_pdf_page(src[0].rect, form, 0)
+    doc = _open(src)
+    doc.replace_block(doc.blocks(0)[0], _para(doc, "Changed"))
+    assert _words(doc) == ["Changed"]
+
+
+def test_text_with_marks_can_be_edited_again():
+    doc = _open(_pdf())
+    for text in ("x\u0323\u0301x and q\u0301", "\u0e01\u0e33 again"):
+        try:
+            doc.add_text(0, _para(doc, text), Frame(72, 200, 300))
+        except ValueError:
+            continue  # no Thai font
+        block, = doc.blocks(0)
+        assert unicodedata.normalize("NFD", block.text) == text
+        doc.replace_block(block, block.paras)
+        assert unicodedata.normalize("NFD", doc.blocks(0)[0].text) == text
+        doc.replace_block(doc.blocks(0)[0], [])
+        assert _words(doc) == []
+
+
+@pytest.mark.parametrize("text", ["\u05e9\u05b8\u05dc\u05d5\u05b9\u05dd", "\u0645\u064f\u062d\u064e\u0645\u064e\u0651\u062f"])
+def test_right_to_left_text_with_marks(text):
+    doc = _open(_pdf())
+    family = next((f for f in ("DejaVu Sans", "Arial") if f in doc.catalog.families), None)
+    if not family:
+        pytest.skip("no Hebrew and Arabic font")
+    doc.add_text(0, _para(doc, text, family), Frame(72, 200, 300))
+    assert sorted("".join(_words(doc))) == sorted(text)
+    for block in list(doc.blocks(0)):
+        doc.replace_block(block, [])
+    assert _words(doc) == []
