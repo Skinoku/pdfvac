@@ -148,6 +148,28 @@ it from the file manager onto the window.
   is modelled on [PDF Arranger](https://github.com/pdfarranger/pdfarranger)
   (GPL-3.0), rewritten for Qt and PyMuPDF.
 
+### Retouching
+
+Two tools change any part of any page, whether ClearScan converted it, missed it
+or left it untouched: pixels of scans, vector lines and text alike.
+
+- **Select** (`S`): drag to select an area, or click a mark (a speck, a rule, a
+  frame) to select its exact shape. Drag the selection to move it, or use the
+  arrow keys (1 pt, 10 with Shift). Cut, copy, paste (`Ctrl+X/C/V`) and `Delete`
+  work on it, across pages too. What was just moved or pasted floats: moving it
+  again does not take along what is under it, and all its moves are one undo step.
+- **Eraser** (`R`): rubs out what the stroke covers. `[` and `]`, or the box in
+  the toolbar, change its size.
+
+Letters are taken whole, when their middle is in the area, and stay editable
+text. Erased pixels take the colour of the paper around them. Content nested in
+form XObjects, as OCR tools and scanners write it, is first unpacked into the page.
+Moving and cutting leave fills that extend beyond the area on every side, such as
+the shading of a table.
+
+Lines only partly inside the area, and images in unusual formats, are clipped, not
+erased, so the hidden part stays in the file: do not use this to redact. Annotations and form fields are not affected.
+
 The UI follows the system language (English or Italian). `PDFEDIT_LANG=en`
 overrides it. Strings live in `pdfedit/editor/locale.yml`.
 
@@ -183,5 +205,5 @@ is not, so lines crossing a mask edge can be off by a few points.
   editable.
 - Editing a block rewrites it as plain text runs, so per-glyph tricks
   in the original (manual kerning, character spacing) are not kept.
-- Only images placed directly in the page content can be moved. Images
-  nested in form XObjects are left alone.
+- *Edit text and images* only moves images placed directly in the page content.
+  Images nested in form XObjects need the *Select* tool.

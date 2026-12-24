@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass
 from typing import Callable
 
@@ -66,41 +67,69 @@ def _operators(data: bytes):
             start = None
 
 
+class Walk:
+    """Yields a stream's operators like _operators, keeping track of the graphics state they run in."""
+
+    def __init__(self, data: bytes):
+        self.data = data
+        self.levels: list[list[tuple[bytes, bytes]]] = [[]]
+        self.ctms = [pymupdf.Matrix(1, 1)]
+        self.path: list[tuple[bytes, bytes]] = []  # being built, or just painted
+        self.path_start = 0
+        self.clip = b""
+
+    @property
+    def ctm(self) -> pymupdf.Matrix:
+        return self.ctms[-1]
+
+    @property
+    def state(self) -> list[bytes]:
+        """What set up the graphics state at each open q, outermost first."""
+        return [b" ".join(s for _, s in lv) for lv in self.levels]
+
+    def value(self, op: bytes) -> bytes | None:
+        """The last use of a state operator that still counts."""
+        return next((s for lv in reversed(self.levels) for o, s in reversed(lv) if o == op), None)
+
+    def __iter__(self):
+        for op, start, end in _operators(self.data):
+            src = self.data[start:end]
+            top = self.levels[-1]
+            if op == b"q":
+                self.levels.append([])
+                self.ctms.append(self.ctm)
+            elif op == b"Q":
+                if len(self.levels) > 1:
+                    self.levels.pop()
+                    self.ctms.pop()
+            elif op == b"cm":
+                top.append((op, src))
+                self.ctms[-1] = pymupdf.Matrix(*map(float, src.split()[:6])) * self.ctm
+            elif op in _PATH:
+                if not self.path:
+                    self.path_start = start
+                self.path.append((op, src))
+            elif op in (b"W", b"W*"):
+                self.clip = op
+            elif op in _PAINT:
+                if self.clip:
+                    top.append((b"W", b" ".join([*(s for _, s in self.path), self.clip, b"n"])))
+                yield op, start, end
+                self.path, self.clip = [], b""
+                continue
+            elif op in _LAST_WINS:
+                top[:] = [e for e in top if e[0] != op] + [(op, src)]
+            elif op == b"gs":
+                top[:] = [e for e in top if e != (op, src)] + [(op, src)]
+            yield op, start, end
+
+
 def placements(data: bytes, names: tuple[str, ...]) -> list[Placement]:
     """Every time the stream itself draws one of these XObjects."""
     wanted = {n.encode() for n in names}
-    out = []
-    levels: list[list[tuple[bytes, bytes]]] = [[]]
-    ctms = [pymupdf.Matrix(1, 1)]
-    path = clip = b""
-    for op, start, end in _operators(data):
-        src = data[start:end]
-        if op == b"q":
-            levels.append([])
-            ctms.append(ctms[-1])
-        elif op == b"Q":
-            if len(levels) > 1:
-                levels.pop()
-                ctms.pop()
-        elif op == b"cm":
-            levels[-1].append((op, src))
-            ctms[-1] = pymupdf.Matrix(*map(float, src.split()[:6])) * ctms[-1]
-        elif op in _PATH:
-            path += src + b" "
-        elif op in (b"W", b"W*"):
-            clip = op
-        elif op in _PAINT:
-            if clip:
-                levels[-1].append((b"W", path + clip + b" n"))
-            path = clip = b""
-        elif op in _LAST_WINS:
-            levels[-1] = [e for e in levels[-1] if e[0] != op] + [(op, src)]
-        elif op == b"gs":
-            levels[-1] = [e for e in levels[-1] if e != (op, src)] + [(op, src)]
-        elif op == b"Do" and src.split()[0][1:] in wanted:
-            out.append(Placement(start, end, ctms[-1], [b" ".join(s for _, s in lv) for lv in levels],
-                                 any(o == b"W" for lv in levels for o, _ in lv)))
-    return out
+    walk = Walk(data)
+    return [Placement(start, end, walk.ctm, walk.state, walk.value(b"W") is not None)
+            for op, start, end in walk if op == b"Do" and data[start:end].split()[0][1:] in wanted]
 
 
 def moved(data: bytes, at: Placement, change: pymupdf.Matrix) -> bytes:
@@ -119,6 +148,7 @@ def moved(data: bytes, at: Placement, change: pymupdf.Matrix) -> bytes:
 # --- text ----------------------------------------------------------------------------------
 
 MAX_CONTENT = 5_000_000  # bytes; larger pages are mostly drawings and would take seconds
+MARKED = {b"BMC", b"BDC", b"EMC", b"MP", b"DP"}
 _POSITION = {b"Td", b"TD", b"T*", b"Tm"}
 _SHOW = {b"Tj", b"TJ", b"'", b'"'}
 _ESCAPE = re.compile(rb"\\([0-7]{1,3}|\r\n|.)", re.S)
@@ -131,6 +161,7 @@ class Glyph:
     visible: bool
     char: int = 0  # Unicode
     letter: pymupdf.Point | None = None  # of a mark: the origin of the letter it is on
+    middle: pymupdf.Point | None = None  # roughly where its ink is
 
 
 def glyphs_at(origins) -> Callable[[Glyph], bool]:
@@ -179,10 +210,22 @@ def _code_lengths(page: pymupdf.Page) -> dict[bytes, int]:
     return out
 
 
+_LOW, _HIGH = set(".,_\u2026"), set("'\"`*^\u00b0\u2018\u2019\u201c\u201d")
+
+
+def _middle(span: dict, c: tuple) -> pymupdf.Point:
+    x0, y0, x1, y1 = c[3]
+    p = pymupdf.Point((x0 + x1) / 2, (y0 + y1) / 2)
+    if chr(c[0]) in _LOW | _HIGH and abs(span["dir"][1]) < 1e-3:
+        p.y = c[2][1] - (0.05 if chr(c[0]) in _LOW else 0.6) * span["size"]
+    return p
+
+
 def page_glyphs(page: pymupdf.Page) -> list[Glyph]:
     """Everything the page writes, in order."""
     drawn = [(span, c) for span in page.get_texttrace() for c in span["chars"] if c[1] >= 0]  # -1: the rest of a ligature
-    out = [Glyph(pymupdf.Point(c[2]), span["type"] != 3 and span["opacity"] > 0, c[0]) for span, c in drawn]
+    out = [Glyph(pymupdf.Point(c[2]), span["type"] != 3 and span["opacity"] > 0, c[0],
+                 middle=_middle(span, c)) for span, c in drawn]
     marks = [unicodedata.category(chr(g.char)) == "Mn" for g in out]
     for i in (i for i, mark in enumerate(marks) if mark):
         # on either side: right-to-left text is written backwards
@@ -192,6 +235,17 @@ def page_glyphs(page: pymupdf.Page) -> list[Glyph]:
                 and out[i].origin in pymupdf.Rect(drawn[j][1][3]) + (-em, -em, em, em)]
         out[i].letter = min(near, key=lambda p: abs(p - out[i].origin), default=None)
     return out
+
+
+def erased_others(before: list[Glyph], after: list[Glyph], own: Callable[[Glyph], bool]) -> bool:
+    """Whether glyphs other than the block's are gone. By number: those that stay may have moved."""
+    erased = [g for g in before if own(g)]
+
+    def doubled(g: Glyph) -> bool:  # fake bold: the same letter again, slightly aside
+        return g.visible and any(e.char == g.char and abs(e.origin - g.origin) < 1 for e in erased)
+
+    kept = [g for g in before if not own(g) and not chr(g.char).isspace() and not doubled(g)]
+    return bool(Counter((g.char, g.visible) for g in kept) - Counter((g.char, g.visible) for g in after))
 
 
 def _without(data: bytes, glyphs: list[Glyph], erased: list[bool], lengths: dict[bytes, int],
@@ -299,6 +353,38 @@ def _without(data: bytes, glyphs: list[Glyph], erased: list[bool], lengths: dict
     return b"".join(out) + data[last:]
 
 
+def text_blocks(page: pymupdf.Page, chosen: Callable[[Glyph], bool], view: pymupdf.Matrix) -> list[bytes]:
+    """Drawing instructions, in PDF space, that write the page's chosen glyphs again.
+
+    Raises ValueError on pages erase_glyphs can't handle either."""
+    data, glyphs = page.read_contents(), page_glyphs(page)
+    left_out = [not chosen(g) for g in glyphs]
+    if all(left_out):
+        return []
+    try:
+        data = _without(data, glyphs, left_out, _code_lengths(page), view)
+    except (_Unsupported, ValueError, IndexError, TypeError) as e:
+        raise ValueError("the text here can't be copied") from e
+    out: list[bytes] = []
+    block: list[bytes] | None = None
+    written = False
+    walk = Walk(data)
+    for op, start, end in walk:
+        src = data[start:end]
+        if op == b"BT":
+            block, written = [b"q", *walk.state, src], False
+        elif block is None or op in MARKED:
+            continue
+        elif op == b"ET":
+            if written:
+                out.append(b" ".join([*block, b"ET Q"]))
+            block = None
+        else:
+            written |= op in _SHOW and any(isinstance(s, bytes) and s for s in _strings(src))
+            block.append(src)
+    return out
+
+
 def erase_glyphs(page: pymupdf.Page, chosen: Callable[[Glyph], bool], view: pymupdf.Matrix) -> bool:
     """Removes the page's chosen glyphs; the others stay exactly where they are. False if the page is too
     unusual to do it safely. view: PDF space -> the one PyMuPDF reports text in."""
@@ -323,3 +409,49 @@ def set_contents(page: pymupdf.Page, data: bytes) -> None:
     doc.update_object(xref, "<< >>")
     doc.update_stream(xref, data)
     doc.xref_set_key(page.xref, "Contents", f"{xref} 0 R")
+
+
+# --- resources -----------------------------------------------------------------------------
+
+_CATEGORY = {b"Do": "XObject", b"gs": "ExtGState", b"Tf": "Font", b"cs": "ColorSpace", b"CS": "ColorSpace",
+             b"scn": "Pattern", b"SCN": "Pattern", b"sh": "Shading", b"BDC": "Properties", b"DP": "Properties"}
+_NAME = re.compile(rb"/[^\s()<>\[\]{}/%]+")
+
+
+def _named(data: bytes):
+    """Yields (category, name, start, end) of each resource the stream refers to."""
+    for op, start, end in _operators(data):
+        category = _CATEGORY.get(op)
+        if not category:
+            continue
+        names = list(_NAME.finditer(data, start, end))
+        if category == "Properties":
+            names = names[1:2] if len(names) == 2 and b"<" not in data[start:end] else []
+        elif names:
+            names = names[-1:] if category == "Pattern" else names[:1]
+        for m in names:
+            yield category, m.group()[1:].decode("latin-1"), m.start(), m.end()
+
+
+def resources_used(data: bytes, lookup: Callable[[str, str], str | None]) -> dict[tuple[str, str], str]:
+    """The value of every resource the stream names, where lookup knows it."""
+    found = {(category, name): lookup(category, name) for category, name, _, _ in _named(data)}
+    return {k: v for k, v in found.items() if v is not None}
+
+
+def renamed(data: bytes, names: dict[tuple[str, str], str]) -> bytes:
+    out, last = [], 0
+    for category, name, start, end in _named(data):
+        if new := names.get((category, name)):
+            out += [data[last:start], b"/" + new.encode()]
+            last = end
+    return b"".join(out) + data[last:]
+
+
+def balanced(data: bytes) -> bytes:
+    """The stream, leaving the graphics state as it found it."""
+    walk = Walk(data)
+    for _ in walk:
+        pass
+    data += b"\nQ" * (len(walk.levels) - 1)
+    return b"q\n" + data + b"\nQ\n" if walk.levels[0] else data + b"\n"

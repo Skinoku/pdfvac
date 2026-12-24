@@ -22,7 +22,13 @@ def _outside(info: dict, to_pdf: pymupdf.Matrix, shown: list[Rect]) -> np.ndarra
     return ~keep
 
 
-def _erase_bilevel(doc: pymupdf.Document, xref: int, erased: np.ndarray) -> bool:
+def is_bilevel(doc: pymupdf.Document, xref: int) -> bool:
+    return doc.xref_get_key(xref, "ImageMask")[1] == "true" or (
+        doc.xref_get_key(xref, "BitsPerComponent")[1] == "1"
+        and doc.xref_get_key(xref, "ColorSpace")[1] == "/DeviceGray")
+
+
+def erase_bilevel(doc: pymupdf.Document, xref: int, erased: np.ndarray) -> bool:
     h, w = erased.shape
     stride = (w + 7) // 8
     data = doc.xref_stream(xref)
@@ -38,23 +44,32 @@ def _erase_bilevel(doc: pymupdf.Document, xref: int, erased: np.ndarray) -> bool
     return True
 
 
-def _erase_pixels(doc: pymupdf.Document, xref: int, erased: np.ndarray) -> bool:
-    if doc.xref_get_key(xref, "Mask")[0] == "array":  # a range of colours that is transparent: rewriting shifts them
-        return False
-    jpeg = "DCTDecode" in doc.xref_get_key(xref, "Filter")[1]
+def image_pixels(doc: pymupdf.Document, xref: int) -> np.ndarray | None:
+    """Height x width x 1 (gray) or 3 (RGB), without transparency."""
     pix = pymupdf.Pixmap(doc, xref)
     if pix.alpha:
         pix = pymupdf.Pixmap(pix, 0)
-    if pix.colorspace is None or (pix.h, pix.w) != erased.shape:
-        return False
+    if pix.colorspace is None:
+        return None
     if pix.colorspace.n not in (1, 3):
         pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
-    px = np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.stride)[:, :pix.w * pix.n].reshape(pix.h, pix.w, pix.n)
+    return np.frombuffer(pix.samples, np.uint8).reshape(pix.h, pix.stride)[:, :pix.w * pix.n].reshape(pix.h, pix.w, pix.n)
+
+
+def erase_pixels(doc: pymupdf.Document, xref: int, erased: np.ndarray, fill=None) -> bool:
+    """fill: gives the value of the erased pixels from the image's own ones; white by default."""
+    if doc.xref_get_key(xref, "Mask")[0] == "array":  # a range of colours that is transparent: rewriting shifts them
+        return False
+    jpeg = "DCTDecode" in doc.xref_get_key(xref, "Filter")[1]
+    px = image_pixels(doc, xref)
+    if px is None or px.shape[:2] != erased.shape:
+        return False
     px = px.copy()
-    px[erased] = 255
-    space = "/DeviceGray" if pix.n == 1 else "/DeviceRGB"
+    gray = px.shape[2] == 1
+    px[erased] = 255 if fill is None else fill(px, erased)
+    space = "/DeviceGray" if gray else "/DeviceRGB"
     if jpeg:
-        data = cv2.imencode(".jpg", px if pix.n == 1 else px[:, :, ::-1], JPEG)[1]
+        data = cv2.imencode(".jpg", px if gray else px[:, :, ::-1], JPEG)[1]
         doc.update_stream(xref, data.tobytes(), compress=False)
         doc.xref_set_key(xref, "Filter", "/DCTDecode")
     else:
@@ -82,9 +97,6 @@ def erase_converted(page: pymupdf.Page, shown: list[Rect]) -> bool:
         erased = _outside(info, to_pdf, shown)
         if not erased.any():
             continue
-        stencil = doc.xref_get_key(xref, "ImageMask")[1] == "true"
-        bilevel = stencil or (doc.xref_get_key(xref, "BitsPerComponent")[1] == "1"
-                              and doc.xref_get_key(xref, "ColorSpace")[1] == "/DeviceGray")
-        done = _erase_bilevel(doc, xref, erased) if bilevel else _erase_pixels(doc, xref, erased)
+        done = erase_bilevel(doc, xref, erased) if is_bilevel(doc, xref) else erase_pixels(doc, xref, erased)
         complete &= done
     return complete

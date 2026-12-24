@@ -6,7 +6,6 @@ import io
 import re
 import statistics
 from bisect import bisect_left, bisect_right
-from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
@@ -16,9 +15,10 @@ from PIL import Image, ImageOps
 
 from ..areas import pdf_to_view
 from ..arrange import PageRef, apply, replace_file
-from ..content import Glyph, glyphs_at, moved, page_glyphs, placements, set_contents
+from ..content import Glyph, erased_others, glyphs_at, moved, page_glyphs, placements, set_contents
 from ..fonts import FontCatalog, FontFace, metrics
 from ..recreate import PREFIX, load_face
+from ..retouch import Fragment, Region, erase, lift, mark_at, place
 from ..writer import FontSet, erase_text, resources_dict
 from .typeset import BREAK, Frame, Para, Span, flatten, typeset
 
@@ -407,6 +407,7 @@ class EditableDocument:
         self._blocks: dict[int, list[TextBlock]] = {}
         self._images: dict[int, list[ImageRef]] = {}
         self.modified = False
+        self.clipboard: Fragment | None = None
 
     def _load_fonts(self) -> None:
         self.recreated = _recreated_faces(self.doc)
@@ -516,7 +517,7 @@ class EditableDocument:
         with self._op("edit text", block.page):
             page = self.doc[block.page]
             before = page_glyphs(page)
-            if not _erase_lines(page, block) and _lost(before, page_glyphs(page), _own_glyphs(page, block)):
+            if not _erase_lines(page, block) and erased_others(before, page_glyphs(page), _own_glyphs(page, block)):
                 raise ValueError("on this page the text can't be changed without losing other text over it")
             if any(p.text.strip() for p in paras):
                 typeset(self.doc, page, paras, frame, self.catalog)
@@ -551,6 +552,41 @@ class EditableDocument:
         with self._op("delete image", img.page):
             _patch_do(self.doc, img, None)
 
+    # --- retouching: regions are on the page as displayed
+
+    def mark_at(self, pno: int, x: float, y: float) -> Region | None:
+        return mark_at(self.doc[pno], x, y)
+
+    def erase_region(self, pno: int, region: Region) -> bool:
+        """False, here and below, when the region is empty."""
+        with self._op("erase", pno) as op:
+            op.done = erase(self.doc[pno], region)
+        return op.done
+
+    def lift_region(self, pno: int, region: Region) -> Fragment | None:
+        with self._op("copy", pno) as op:
+            fragment = lift(self.doc[pno], region)
+            op.done = False
+        return fragment
+
+    def cut_region(self, pno: int, region: Region) -> Fragment | None:
+        with self._op("cut", pno) as op:
+            fragment = lift(self.doc[pno], region, remove=True)
+            op.done = fragment is not None
+        return fragment
+
+    def move_region(self, pno: int, region: Region, dx: float, dy: float) -> bool:
+        with self._op("move", pno) as op:
+            fragment = lift(self.doc[pno], region, remove=True)
+            op.done = fragment is not None
+            if fragment:
+                place(self.doc[pno], fragment, dx, dy)
+        return op.done
+
+    def place_fragment(self, pno: int, fragment: Fragment, dx: float, dy: float) -> None:
+        with self._op("paste", pno):
+            place(self.doc[pno], fragment, dx, dy)
+
     def arrange(self, pages: list[PageRef], sources: list[pymupdf.Document]) -> None:
         """Reorders, rotates, adds and removes pages, as one undoable step."""
         before = self.doc.tobytes()  # keeps the object numbers, so earlier undo steps stay valid
@@ -564,21 +600,27 @@ class EditableDocument:
         self.modified = True
         self.invalidate()
         self._load_fonts()
+        self.clipboard = None
 
     def _reopen(self, data: bytes) -> None:
+        self.clipboard = None  # its images may not be in there
         self.doc = pymupdf.open("pdf", data)
         self.invalidate()
         self._load_fonts()
 
     @contextlib.contextmanager
     def _op(self, name: str, pno: int):
+        op = _Op()
         before = _snapshot(self.doc, pno)
         try:
-            yield
+            yield op
         except BaseException:
             _restore(self.doc, before)
             self.invalidate(pno)
             raise
+        if not op.done:
+            _restore(self.doc, before)
+            return
         self._undo.append(_Step(name, pno, before, _snapshot(self.doc, pno)))
         self._redo.clear()
         self.modified = True
@@ -640,6 +682,11 @@ class EditableDocument:
         self.name = path.name
         self.modified = False
         return path
+
+
+@dataclass
+class _Op:
+    done: bool = True  # False: leave the page, and the history, as they were
 
 
 @dataclass
@@ -774,17 +821,6 @@ def _own_glyphs(page: pymupdf.Page, block: TextBlock) -> Callable[[Glyph], bool]
     own = glyphs_at(pymupdf.Point(o) * back for ln in block.lines for o in ln.origins)
     # invisible text belongs to words kept as images: it stays, even where it overlaps the line
     return lambda g: g.visible and own(g)
-
-
-def _lost(before: list[Glyph], after: list[Glyph], own: Callable[[Glyph], bool]) -> bool:
-    """Whether glyphs other than the block's are gone. By number: those that stay may have moved."""
-    erased = [g for g in before if own(g)]
-
-    def doubled(g: Glyph) -> bool:  # fake bold: the same letter again, slightly aside
-        return g.visible and any(e.char == g.char and abs(e.origin - g.origin) < 1 for e in erased)
-
-    kept = [g for g in before if not own(g) and not chr(g.char).isspace() and not doubled(g)]
-    return bool(Counter((g.char, g.visible) for g in kept) - Counter((g.char, g.visible) for g in after))
 
 
 def _erase_lines(page: pymupdf.Page, block: TextBlock) -> bool:

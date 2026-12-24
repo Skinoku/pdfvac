@@ -49,6 +49,24 @@ tool_edit:
 tool_add_text:
   en: "Add text"
   it: "Aggiungi testo"
+tool_select:
+  en: "Select and move any part"
+  it: "Seleziona e sposta qualsiasi parte"
+tool_erase:
+  en: "Eraser"
+  it: "Gomma"
+paste:
+  en: "&Paste"
+  it: "&Incolla"
+eraser_size:
+  en: "Size:"
+  it: "Dimensione:"
+retouch_hint_select:
+  en: " Drag to select an area, or click a mark. Drag the selection, or use the arrow keys, to move it. "
+  it: " Trascina per selezionare un'area o fai clic su un segno. Trascina la selezione, o usa le frecce, per spostarla. "
+retouch_hint_erase:
+  en: " Rub out marks, lines and letters. [ and ] change the size. "
+  it: " Cancella segni, linee e lettere. [ e ] cambiano la dimensione. "
 add_image:
   en: "Add image…"
   it: "Aggiungi immagine…"

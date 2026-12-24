@@ -17,6 +17,7 @@ from .document import ALL_PAGES, EditableDocument
 from .i18n import tr
 from .organizer import Organizer
 from .pdfvac_tools import OcrDialog, OptimizeDialog, RunDialog, ToolDialog
+from .retouch import SIZES
 from .view import S, PageView
 
 ICON = Path(__file__).resolve().parents[2] / "pdfvac-logo" / "svg" / "pdfvac-icon.svg"
@@ -113,12 +114,22 @@ class MainWindow(QMainWindow):
                                         "edit-select-text", True)
         self.a_tool_text = self._action("tool_add_text", lambda: self.view.tool_requested("add_text"), "T",
                                         "insert-text", True)
+        self.a_tool_select = self._action("tool_select", lambda: self.view.tool_requested("select"), "S",
+                                          "select-rectangular", True)
+        self.a_tool_erase = self._action("tool_erase", lambda: self.view.tool_requested("erase"), "R",
+                                         "draw-eraser", True)
+        self.a_cut = self._action("cut", lambda: self.view.retouch.cut(), K.Cut, "edit-cut")
+        self.a_copy = self._action("copy", lambda: self.view.retouch.copy(), K.Copy, "edit-copy")
+        self.a_paste = self._action("paste", lambda: self.view.retouch.paste(), K.Paste, "edit-paste")
+        self.a_delete = self._action("delete", lambda: self.view.retouch.delete(), None, "edit-delete")
         self.a_add_image = self._action("add_image", self.add_image, "I", "insert-image")
         tools = QActionGroup(self)
-        for a in (self.a_tool_edit, self.a_tool_text):
+        self.tool_actions = {"edit": self.a_tool_edit, "add_text": self.a_tool_text, "select": self.a_tool_select,
+                             "erase": self.a_tool_erase}
+        for a in self.tool_actions.values():
             tools.addAction(a)
         self.a_tool_edit.setChecked(True)
-        self.view.tool_requested = self._wrap_tool(self.view.tool_requested)
+        self.view.toolChanged.connect(self._tool_changed)
 
         m = self.menuBar().addMenu(tr("menu_file"))
         m.addActions([self.a_open, self.a_save, self.a_save_as])
@@ -127,7 +138,9 @@ class MainWindow(QMainWindow):
         m = self.menuBar().addMenu(tr("menu_edit"))
         m.addActions([self.a_undo, self.a_redo])
         m.addSeparator()
-        m.addActions([self.a_tool_edit, self.a_tool_text, self.a_add_image])
+        m.addActions([self.a_cut, self.a_copy, self.a_paste, self.a_delete])
+        m.addSeparator()
+        m.addActions([*self.tool_actions.values(), self.a_add_image])
         m = self.menuBar().addMenu(tr("menu_view"))
         m.addActions([self.a_zoom_in, self.a_zoom_out, self.a_fit])
         m = self.menuBar().addMenu(tr("menu_tools"))
@@ -138,11 +151,26 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction(self.a_organize)
 
-    def _wrap_tool(self, original):
-        def set_tool(tool: str) -> None:
-            original(tool)
-            (self.a_tool_text if tool == "add_text" else self.a_tool_edit).setChecked(True)
-        return set_tool
+    def _tool_changed(self, tool: str) -> None:
+        self.tool_actions[tool].setChecked(True)
+        retouch = self.view.retouch
+        self.retouch_bar.setVisible(retouch is not None)
+        if retouch:
+            retouch.changed.connect(self._retouch_changed, Qt.ConnectionType.UniqueConnection)
+            self.a_eraser_size.setVisible(tool == "erase")
+            self.retouch_label.setText(tr(f"retouch_hint_{tool}"))
+            self._retouch_changed()
+        self._update_state()
+
+    def _retouch_changed(self) -> None:
+        self.eraser_size.blockSignals(True)
+        self.eraser_size.setValue(self.view.retouch.size)
+        self.eraser_size.blockSignals(False)
+        self._update_state()
+
+    def _set_eraser_size(self, size: float) -> None:
+        if self.view.retouch:
+            self.view.retouch.set_size(size)
 
     def _build_toolbars(self) -> None:
         main = QToolBar("main", self)
@@ -150,7 +178,7 @@ class MainWindow(QMainWindow):
         main.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonFollowStyle)
         main.addActions([self.a_open, self.a_save, self.a_undo, self.a_redo])
         main.addSeparator()
-        main.addActions([self.a_tool_edit, self.a_tool_text, self.a_add_image])
+        main.addActions([*self.tool_actions.values(), self.a_add_image])
         main.addSeparator()
         main.addActions([self.a_zoom_out, self.a_zoom_in, self.a_fit])
         main.addSeparator()
@@ -208,6 +236,24 @@ class MainWindow(QMainWindow):
         bar.toggleViewAction().setVisible(False)
         bar.hide()
         self.areas_bar = bar
+
+        bar = QToolBar("retouch", self)
+        bar.setObjectName("retouch")
+        bar.addActions([self.a_cut, self.a_copy, self.a_paste, self.a_delete])
+        self.eraser_size = QDoubleSpinBox()
+        self.eraser_size.setRange(*SIZES)
+        self.eraser_size.setDecimals(0)
+        self.eraser_size.setPrefix(tr("eraser_size") + " ")
+        self.eraser_size.setSuffix(" pt")
+        self.eraser_size.valueChanged.connect(self._set_eraser_size)
+        self.a_eraser_size = bar.addWidget(self.eraser_size)
+        self.retouch_label = QLabel()
+        bar.addWidget(self.retouch_label)
+        self.addToolBarBreak()
+        self.addToolBar(bar)
+        bar.toggleViewAction().setVisible(False)
+        bar.hide()
+        self.retouch_bar = bar
 
     # --- formatting ----------------------------------------------------------------------
 
@@ -272,7 +318,7 @@ class MainWindow(QMainWindow):
         areas = self.view.areas
         for a in (self.a_zoom_in, self.a_zoom_out, self.a_fit):
             a.setEnabled(has)
-        for a in (self.a_save, self.a_save_as, self.a_clearscan, self.a_tool_edit, self.a_tool_text,
+        for a in (self.a_save, self.a_save_as, self.a_clearscan, *self.tool_actions.values(),
                   self.a_add_image, self.a_organize):
             a.setEnabled(has and not areas)
         for a in (self.a_open, self.a_ocr, self.a_optimize):
@@ -280,6 +326,10 @@ class MainWindow(QMainWindow):
         history = areas.selection if areas else self.doc
         self.a_undo.setEnabled(has and (history.can_undo() or bool(self.view.editor)))
         self.a_redo.setEnabled(has and (history.can_redo() or bool(self.view.editor)))
+        retouch = self.view.retouch
+        for a in (self.a_cut, self.a_copy, self.a_delete):
+            a.setEnabled(bool(retouch and retouch.selection))
+        self.a_paste.setEnabled(bool(retouch and self.doc.clipboard))
         title = tr("app_title")
         if has:
             title = f"{'• ' if self.doc.modified else ''}{self.doc.name} — {title}"

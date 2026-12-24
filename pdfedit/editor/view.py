@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QGraphicsItem, QGraphicsRectItem, QGraphicsScene,
 
 from .areas import AreaMode
 from .document import EditableDocument, ImageRef, TextBlock, upright_transform
+from .retouch import TOOLS, RetouchMode
 from .typeset import BREAK, Frame, Para, Span, break_text
 
 S = 20.0  # the editor lays text out at 1/S pt, so fractional sizes and wrapping stay exact
@@ -206,7 +207,7 @@ class PageItem(QGraphicsItem):
         self._pix = None
 
     def _build_overlays(self) -> None:
-        if self._overlays_built or not self.scene():
+        if self._overlays_built or not self.scene() or self.view.retouch:
             return
         self._overlays_built = True
         for img in self.view.doc.images(self.pno):
@@ -225,7 +226,7 @@ class PageItem(QGraphicsItem):
             self._pix, self._pix_zoom = QPixmap.fromImage(img), zoom
             self.view.rendered(self)
         painter.drawPixmap(self._rect, self._pix, QRectF(self._pix.rect()))
-        if not self._overlays_built:
+        if not self._overlays_built and not self.view.retouch:
             QTimer.singleShot(0, self._build_overlays)
 
     def crop(self, rect: QRectF) -> QPixmap | None:
@@ -577,6 +578,7 @@ class PageView(QGraphicsView):
     editingChanged = Signal(bool)
     formatChanged = Signal(QTextCharFormat, str)
     documentChanged = Signal()
+    toolChanged = Signal(str)
     failed = Signal(str)
 
     def __init__(self, parent=None):
@@ -595,6 +597,7 @@ class PageView(QGraphicsView):
         self.tool = "edit"
         self.editor: TextFrame | None = None
         self.areas: AreaMode | None = None
+        self.retouch: RetouchMode | None = None
         self.verticalScrollBar().valueChanged.connect(self._report_page)
 
     # --- document ------------------------------------------------------------------------
@@ -602,6 +605,8 @@ class PageView(QGraphicsView):
     def set_document(self, doc: EditableDocument) -> None:
         self.editor = None
         self.end_areas()
+        if self.retouch:
+            self.tool_requested("edit")
         self.scene().clear()
         self.doc = doc
         for face in doc.recreated:
@@ -637,6 +642,8 @@ class PageView(QGraphicsView):
         for p in targets:
             p.invalidate()
             p.rebuild_overlays()
+        if self.retouch:
+            self.retouch.select(None)
         self.documentChanged.emit()
 
     def apply(self, change, pno: int) -> None:
@@ -843,6 +850,8 @@ class PageView(QGraphicsView):
     def keyPressEvent(self, event):
         if self.areas and self.areas.key(event.key()):
             return
+        if self.retouch and self.retouch.key(event):
+            return
         super().keyPressEvent(event)
 
     # --- drag and drop -------------------------------------------------------------------
@@ -869,6 +878,20 @@ class PageView(QGraphicsView):
         super().mousePressEvent(event)
 
     def tool_requested(self, tool: str) -> None:
+        if tool in TOOLS and not self.commit_edit():
+            tool = "edit"
         self.tool = tool
+        if tool in TOOLS:
+            self.scene().clearSelection()
+            if self.retouch:
+                self.retouch.set_tool(tool)
+            else:
+                self.retouch = RetouchMode(self, tool)
+            self.setFocus()
+        elif self.retouch:
+            self.retouch.close()
+            self.retouch = None
+            self.viewport().update()  # builds the overlays of the pages that changed
+        self.toolChanged.emit(tool)
         self.viewport().setCursor(QCursor(Qt.CursorShape.CrossCursor if tool == "add_text"
                                           else Qt.CursorShape.ArrowCursor))
