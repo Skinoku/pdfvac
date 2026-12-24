@@ -83,6 +83,7 @@ def test_curve_fit_follows_the_points_and_survives_degenerate_ones():
     assert np.abs(recreate._fit(zigzag, False)).max(initial=0) < 100
 
 
+@needs_tesseract("eng")
 def test_a_font_name_is_not_a_path(converted):
     face = EditableDocument(converted[1]).recreated[0]
     font = TTFont(face.path)

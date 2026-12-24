@@ -140,10 +140,7 @@ class Arrangement:
     def build(self, refs: list[PageRef]) -> pymupdf.Document:
         """A new document with these pages."""
         out = pymupdf.open()
-        _append(out, refs, self.sources)
-        _restore_links(out, refs, self.sources)
-        for page, ref in zip(out, refs):
-            _turn(page, ref)
+        _add(out, refs, self.sources)
         return out
 
 
@@ -174,13 +171,12 @@ def apply(doc: pymupdf.Document, refs: list[PageRef], sources: list[pymupdf.Docu
 
 def export(arrangement: Arrangement, refs: list[PageRef], path: Path, append: bool = False) -> None:
     """Writes the pages to a new file, or after the pages of an existing one."""
-    new = arrangement.build(refs)
     if append:
         with open_source(path) as target:
-            target.insert_pdf(new)
+            _add(target, refs, arrangement.sources)
             _write(target, path)
     else:
-        _write(new, path)
+        _write(arrangement.build(refs), path)
 
 
 def _write(doc: pymupdf.Document, path: Path) -> None:
@@ -206,6 +202,15 @@ def replace_file(path: Path, data: bytes) -> None:
         raise
 
 
+def _add(doc: pymupdf.Document, refs: list[PageRef], sources: list[pymupdf.Document]) -> None:
+    """Adds the pages at the end, linked and turned."""
+    first = len(doc)
+    _append(doc, refs, sources)
+    _restore_links(doc, refs, sources, first)
+    for i, ref in enumerate(refs, first):
+        _turn(doc[i], ref)
+
+
 def _append(doc: pymupdf.Document, refs: list[PageRef], sources: list[pymupdf.Document]) -> None:
     i = 0
     while i < len(refs):
@@ -213,15 +218,17 @@ def _append(doc: pymupdf.Document, refs: list[PageRef], sources: list[pymupdf.Do
         if ref.source == BLANK:
             doc.new_page(width=ref.size[0], height=ref.size[1])
         else:
-            # whole runs at once: faster, and links between their pages survive
+            # whole runs at once: faster
             while i + n < len(refs) and (refs[i + n].source, refs[i + n].page) == (ref.source, ref.page + n):
                 n += 1
             doc.insert_pdf(sources[ref.source], from_page=ref.page, to_page=ref.page + n - 1)
         i += n
 
 
-def _restore_links(doc: pymupdf.Document, refs: list[PageRef], sources: list[pymupdf.Document | None]) -> None:
-    """Adds the links insert_pdf leaves out: those between separate runs, and the named ones.
+def _restore_links(doc: pymupdf.Document, refs: list[PageRef], sources: list[pymupdf.Document | None],
+                   first: int = 0) -> None:
+    """Redoes the internal links of the pages, which start at `first`: insert_pdf leaves out those between
+    separate runs and the named ones, and misplaces those to pages rotated or sized differently.
 
     Pages without a source keep their own. To be called before the pages are turned."""
     runs, rows = [0] * len(refs), {}
@@ -232,15 +239,20 @@ def _restore_links(doc: pymupdf.Document, refs: list[PageRef], sources: list[pym
             runs[i] = runs[i - 1] + ((ref.source, ref.page) != (last.source, last.page + 1))
     for i, ref in enumerate(refs):
         source = None if ref.source == BLANK else sources[ref.source]
-        for link in source[ref.page].get_links() if source else ():
+        if not source:
+            continue
+        page = doc[first + i]
+        for link in page.get_links():
+            if link["kind"] in links.INTERNAL:
+                page.delete_link(link)
+        for link in source[ref.page].get_links():
             targets = rows.get((ref.source, link.get("page")), [])
-            if link["kind"] not in links.INTERNAL or not targets \
-                    or link["kind"] == pymupdf.LINK_GOTO and any(runs[t] == runs[i] for t in targets):
+            if link["kind"] not in links.INTERNAL or not targets:
                 continue
-            target = min(targets, key=lambda t: abs(t - i))
+            target = first + min(targets, key=lambda t: (runs[t] != runs[i], abs(t - i)))
             to = links.place(source, link, link["page"])
-            doc[i].insert_link({"kind": pymupdf.LINK_GOTO, "from": links.for_link(doc[i], link["from"]), "page": target,
-                                "to": links.for_link(doc[target], to), "zoom": link.get("zoom") or 0})
+            page.insert_link({"kind": pymupdf.LINK_GOTO, "from": links.for_link(page, link["from"]), "page": target,
+                              "to": links.for_link(doc[target], to), "zoom": link.get("zoom") or 0})
 
 
 def _turn(page: pymupdf.Page, ref: PageRef) -> None:

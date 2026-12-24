@@ -181,14 +181,16 @@ def _code_lengths(page: pymupdf.Page) -> dict[bytes, int]:
 
 def page_glyphs(page: pymupdf.Page) -> list[Glyph]:
     """Everything the page writes, in order."""
-    out = [Glyph(pymupdf.Point(c[2]), span["type"] != 3 and span["opacity"] > 0, c[0])
-           for span in page.get_texttrace() for c in span["chars"] if c[1] >= 0]  # -1: the rest of a ligature
+    drawn = [(span, c) for span in page.get_texttrace() for c in span["chars"] if c[1] >= 0]  # -1: the rest of a ligature
+    out = [Glyph(pymupdf.Point(c[2]), span["type"] != 3 and span["opacity"] > 0, c[0]) for span, c in drawn]
     marks = [unicodedata.category(chr(g.char)) == "Mn" for g in out]
     for i in (i for i, mark in enumerate(marks) if mark):
         # on either side: right-to-left text is written backwards
-        near = [next((out[j].origin for j in side if not marks[j]), None)
-                for side in (range(i - 1, -1, -1), range(i + 1, len(out)))]
-        out[i].letter = min((p for p in near if p), key=lambda p: abs(p - out[i].origin), default=None)
+        near = [next((j for j in side if not marks[j]), None) for side in (range(i - 1, -1, -1), range(i + 1, len(out)))]
+        em = drawn[i][0]["size"]  # letter spacing can part a mark from its letter
+        near = [out[j].origin for j in near if j is not None
+                and out[i].origin in pymupdf.Rect(drawn[j][1][3]) + (-em, -em, em, em)]
+        out[i].letter = min(near, key=lambda p: abs(p - out[i].origin), default=None)
     return out
 
 

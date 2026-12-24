@@ -1,5 +1,6 @@
 import os
 import shutil
+import subprocess
 import time
 
 import pytest
@@ -150,7 +151,9 @@ def _alive(pid):
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    return True
+    # an orphan stays a zombie where nothing reaps it, as in a container without an init
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
+    return not state.strip().startswith("Z")
 
 
 def test_cancel_leaves_nothing_behind(tmp_path, pdf, monkeypatch):

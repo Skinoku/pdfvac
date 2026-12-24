@@ -9,7 +9,7 @@ from PIL import Image
 
 from pdfedit import clearscan
 from pdfedit.areas import pdf_to_view
-from pdfedit.content import erase_glyphs, placements, set_contents
+from pdfedit.content import erase_glyphs, page_glyphs, placements, set_contents
 from pdfedit.editor.document import EditableDocument
 from pdfedit.editor.typeset import Frame, Para, Span
 from pdfedit.fonts import FontCatalog, _fc_rows
@@ -375,6 +375,20 @@ def test_text_with_marks_can_be_edited_again():
         assert unicodedata.normalize("NFD", doc.blocks(0)[0].text) == text
         doc.replace_block(doc.blocks(0)[0], [])
         assert _words(doc) == []
+
+
+@pytest.mark.parametrize("spacing, drop, own", [(0, 0, True), (3, 0, True), (0, 300, False)])
+def test_only_marks_near_a_letter_belong_to_it(spacing, drop, own):
+    path = next((f.path for f in FontCatalog.system().faces if pymupdf.Font(fontfile=f.path).has_glyph(0x301)), None)
+    if not path:
+        pytest.skip("no font with combining marks")
+    font, page = pymupdf.Font(fontfile=path), pymupdf.open().new_page()
+    writer = pymupdf.TextWriter(page.rect)
+    _, end = writer.append((72, 100), "o", font, 12)
+    writer.append((end.x + spacing, end.y + drop), "\u0301", font, 12)
+    writer.write_text(page)
+    letter, mark = page_glyphs(page)
+    assert mark.letter == (letter.origin if own else None)
 
 
 @pytest.mark.parametrize("text", ["\u05e9\u05b8\u05dc\u05d5\u05b9\u05dd", "\u0645\u064f\u062d\u064e\u0645\u064e\u0651\u062f"])

@@ -121,7 +121,7 @@ def _linked(named=False, rotation=0):
 
 
 @pytest.mark.parametrize("named", [False, True])
-@pytest.mark.parametrize("rotation", [0, 90])
+@pytest.mark.parametrize("rotation", [0, 90, 180])
 @pytest.mark.parametrize("order", [[2, 1, 0], [0, 1, 2], [0, 2]])
 def test_links_between_copied_pages_survive_any_order(tmp_path, named, rotation, order):
     src = _linked(named, rotation)
@@ -132,14 +132,19 @@ def test_links_between_copied_pages_survive_any_order(tmp_path, named, rotation,
     ar = Arrangement(other)
     ar.insert_document(src, order, 1)
     apply(other, ar.pages, ar.sources)
-    for doc, first in ((built, 0), (other, 1)):
+    _doc("x").save(tmp_path / "out.pdf")
+    export(Arrangement(src), [PageRef(0, p) for p in order], tmp_path / "out.pdf", append=True)
+    for doc, first in ((built, 0), (other, 1), (pymupdf.open(tmp_path / "out.pdf"), 1)):
         doc = pymupdf.open("pdf", doc.tobytes())
         link, = doc[first + order.index(0)].get_links()
         assert link["page"] == first + order.index(2)
         assert tuple(link["from"]) == pytest.approx((10, 20, 60, 40), abs=0.1)
-        if rotation and not named and order == [0, 1, 2]:
-            continue  # copied by insert_pdf itself, which misplaces these
         assert tuple(link["to"]) == pytest.approx(tuple(where), abs=0.1)
+
+
+def test_links_stay_within_their_copy():
+    built = Arrangement(_linked()).build([PageRef(0, p) for p in (0, 1, 2, 0, 1, 2)])
+    assert [built[i].get_links()[0]["page"] for i in (0, 3)] == [2, 5]
 
 
 def test_links_to_pages_left_out_are_dropped():
