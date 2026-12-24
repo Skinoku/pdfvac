@@ -196,3 +196,13 @@ def test_opening_another_document_ends_the_tool(win):
     win.a_copy.trigger()
     win._set_doc(EditableDocument(win.doc.doc.tobytes(), name="other.pdf"))
     assert win.view.retouch is None and win.a_tool_edit.isChecked() and not win.a_paste.isEnabled()
+
+
+def test_tools_show_only_icons_and_their_name_on_hover(win):
+    bar = win.findChild(QtWidgets.QToolBar, "main")
+    names = {win.a_tool_edit: "Edit text and images", win.a_tool_text: "Add text", win.a_add_image: "Add image",
+             win.a_tool_select: "Select and move any part", win.a_tool_erase: "Eraser", win.a_fit: "Fit Width"}
+    for action, name in names.items():
+        button = bar.widgetForAction(action)
+        assert button.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly
+        assert button.toolTip().startswith(name)
