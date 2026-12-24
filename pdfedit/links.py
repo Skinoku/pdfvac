@@ -47,7 +47,7 @@ def _written(doc: pymupdf.Document, xref: int) -> tuple[int, str] | None:
 
 
 def destination(doc: pymupdf.Document, link: dict) -> tuple[int, str] | None:
-    """The page an internal link leads to, and the view of it as the PDF writes it: /FitH 300, for example."""
+    """The page an internal link or outline entry leads to, and the view of it as the PDF writes it: /FitH 300, for example."""
     if link["xref"]:
         return _written(doc, link["xref"])
     page = link.get("page")
@@ -82,9 +82,8 @@ def turned(view: str, m: pymupdf.Matrix) -> str:
     return " ".join([mode, *("null" if v is None else _number(v) for v in args)])
 
 
-def lead(page: pymupdf.Page, xref: int, target: int, view: str) -> None:
-    """Points a link of the page to that view of a page of its document."""
-    doc = page.parent
+def lead(doc: pymupdf.Document, xref: int, target: int, view: str) -> None:
+    """Points a link or outline entry to that view of a page."""
     doc.xref_set_key(xref, "Dest", "null")
     doc.xref_set_key(xref, "A", f"<</S/GoTo/D[{doc.page_xref(target)} 0 R {view}]>>")
 
@@ -92,9 +91,3 @@ def lead(page: pymupdf.Page, xref: int, target: int, view: str) -> None:
 def for_link(page: pymupdf.Page, shape):
     """A point or rectangle as insert_link expects it: its matrix ignores the page's rotation."""
     return shape * ~pdf_to_view(page) * page.transformation_matrix
-
-
-def for_outline(page: pymupdf.Page, point: pymupdf.Point) -> pymupdf.Point:
-    """A point as set_toc expects it."""
-    p = point * ~pdf_to_view(page) * ~page.rotation_matrix
-    return pymupdf.Point(p.x, page.cropbox.y1 - p.y)

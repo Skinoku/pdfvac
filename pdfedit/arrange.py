@@ -150,9 +150,13 @@ def apply(doc: pymupdf.Document, refs: list[PageRef], sources: list[pymupdf.Docu
     if not refs:
         raise ValueError("a document needs at least one page")
     originals = {doc.page_xref(i): i for i in range(len(doc))}
+    # select() drops the named destinations
     for pno in {r.page for r in refs if r.source == 0}:
         for xref, target, view in list(_own_links(doc[pno])):
-            links.lead(doc[pno], xref, target, view)  # select() drops the named destinations
+            links.lead(doc, xref, target, view)
+    for xref in doc.get_outline_xrefs():
+        if found := links.destination(doc, {"xref": xref}):
+            links.lead(doc, xref, *found)
     order: list[int] = []
     used: set[int] = set()
     for own, run in groupby(refs, lambda r: r.source == 0):
@@ -265,7 +269,7 @@ def _restore_links(doc: pymupdf.Document, refs: list[PageRef], sources: list[pym
                 continue
             page.insert_link({"kind": pymupdf.LINK_GOTO, "from": links.for_link(page, link["from"]),
                               "page": first + target, "to": pymupdf.Point(0, 0)})
-            links.lead(page, page.annot_xrefs()[-1][0], first + target, found[1])
+            links.lead(doc, page.annot_xrefs()[-1][0], first + target, found[1])
 
 
 def _own_links(page: pymupdf.Page) -> Iterator[tuple[int, int, str]]:
@@ -287,7 +291,7 @@ def _retarget_links(doc: pymupdf.Document, refs: list[PageRef], originals: dict[
             old = originals.get(doc.page_xref(page))
             target = None if old is None else target_of(i, old)
             if target not in (None, page):
-                links.lead(doc[i], xref, target, view)
+                links.lead(doc, xref, target, view)
 
 
 def _turn(page: pymupdf.Page, ref: PageRef) -> None:

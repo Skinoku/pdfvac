@@ -465,24 +465,33 @@ class PdfBuilder:
             return [pymupdf.Matrix(1, 1), pymupdf.Matrix(0, 1, -1, 0, h, 0), pymupdf.Matrix(-1, 0, 0, -1, w, h),
                     pymupdf.Matrix(0, -1, 1, 0, 0, w)][0 if copied else turns[i]]
 
-        def arrival(link: dict, target: int) -> pymupdf.Point:
-            to = links.place(src, link, target)
-            return to * turn(new[target]) if to else to  # no place given: the top left corner, however turned
+        def arrival(link: dict) -> tuple[int, str] | None:
+            """The page and view an internal link or outline entry of the source leads to here."""
+            target, view = links.destination(src, link) or (-1, "")
+            if target not in new:
+                return None
+            at = new[target]
+            return at, links.turned(view, pdf_to_view(src[target]) * turn(at) * ~pdf_to_view(self.doc[at]))
 
         toc: list[list] = []
+        arrivals: list[tuple[int, str] | None] = []
         for level, title, page, dest in src.get_toc(simple=False):
-            if page - 1 in new:
-                to = links.for_outline(self.doc[new[page - 1]], arrival(dest, page - 1))
-                dest = {"kind": pymupdf.LINK_GOTO, "to": to,
-                        **{k: dest[k] for k in ("zoom", "collapse", "color", "bold", "italic") if k in dest}}
-                page = new[page - 1] + 1
+            found = arrival(dest)
+            if found:
+                dest = {"kind": pymupdf.LINK_GOTO, "to": pymupdf.Point(0, 0),
+                        **{k: dest[k] for k in ("collapse", "color", "bold", "italic") if k in dest}}
+                page = found[0] + 1
             elif dest.get("kind") == pymupdf.LINK_URI:
                 dest = {k: v for k, v in dest.items() if k != "xref"}
             else:
                 continue
             toc.append([min(level, toc[-1][0] + 1 if toc else 1), title, page, dest])  # its parent may be gone
+            arrivals.append(found)
         if toc:
             self.doc.set_toc(toc)
+            for xref, found in zip(self.doc.get_outline_xrefs(), arrivals):
+                if found:
+                    links.lead(self.doc, xref, *found)
         for i, (p, out) in enumerate(zip(pages, self._pages)):
             copied = out.layout is None or out.areas is not None
             page = self.doc[i]
@@ -495,13 +504,10 @@ class PdfBuilder:
                     if not copied:
                         page.insert_link({**link, "from": area})
                     continue
-                target, view = links.destination(src, link) or (-1, "")
-                if target not in new:
-                    continue
-                at = new[target]
-                change = pdf_to_view(src[target]) * turn(at) * ~pdf_to_view(self.doc[at])
-                page.insert_link({"kind": pymupdf.LINK_GOTO, "from": area, "page": at, "to": pymupdf.Point(0, 0)})
-                links.lead(page, page.annot_xrefs()[-1][0], at, links.turned(view, change))
+                if found := arrival(link):
+                    page.insert_link({"kind": pymupdf.LINK_GOTO, "from": area, "page": found[0],
+                                      "to": pymupdf.Point(0, 0)})
+                    links.lead(self.doc, page.annot_xrefs()[-1][0], *found)
 
     def save(self, path: str, check: Callable[[], None] = lambda: None) -> None:
         """`check` is called between the steps, and may raise to stop."""

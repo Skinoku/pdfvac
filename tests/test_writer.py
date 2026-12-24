@@ -186,6 +186,7 @@ def test_links_keep_their_view_on_a_turned_page(tmp_path, view, turned, turns):
     out = _write(tmp_path, build)
     link, = out[0].get_links()
     assert links.destination(out, link) == (1, turned[turns])
+    assert _outline(out) == [(1, turned[turns])]
 
 
 @pytest.mark.parametrize("named", [False, True])
@@ -194,19 +195,40 @@ def test_a_link_within_a_copied_page_keeps_its_view(tmp_path, named):
     out = _write(tmp_path, lambda b: (b.copy_page(src, 0), b.carry_over(src, [0], [0])))
     link, = out[0].get_links()
     assert links.destination(out, link) == (0, "/FitH 300")
+    assert _outline(out) == [(0, "/FitH 300")]
+
+
+def test_outline_entries_keep_their_look_and_order(tmp_path):
+    src = _linking("/Fit", 1)
+    src.set_toc([[1, "Gone", 2], [1, "Web", -1, {"kind": pymupdf.LINK_URI, "uri": "https://example.com"}],
+                 [1, "Here", 1, {"kind": pymupdf.LINK_GOTO, "to": pymupdf.Point(0, 0), "bold": True,
+                                 "color": (1, 0, 0)}]])
+    links.lead(src, src.get_outline_xrefs()[2], 0, "/FitV 100")
+    out = _write(tmp_path, lambda b: (b.copy_page(src, 0), b.carry_over(src, [0], [0])))
+    web, here = out.get_toc(simple=False)
+    assert (web[1], web[3]["uri"]) == ("Web", "https://example.com")
+    assert here[1:3] == ["Here", 1] and here[3]["bold"] and tuple(here[3]["color"]) == (1, 0, 0)
+    assert _outline(out) == [None, (0, "/FitV 100")]
+
+
+def _outline(doc):
+    return [links.destination(doc, entry[3]) for entry in doc.get_toc(simple=False)]
 
 
 def _linking(view, target, named=False):
-    """Two pages, 300 x 400, with a link on the first."""
+    """Two pages, 300 x 400, with a link on the first and an outline entry that lead to the same view."""
     src = pymupdf.open()
     for _ in range(2):
         src.new_page(width=300, height=400)
     src[0].insert_link({"kind": pymupdf.LINK_GOTO, "from": pymupdf.Rect(9, 9, 20, 20), "page": target,
                         "to": pymupdf.Point(0, 0)})
-    link = src[0].get_links()[0]["xref"]
+    src.set_toc([[1, "There", target + 1]])
     if named:
         src.xref_set_key(src.pdf_catalog(), "Dests", f"<</there [{src[target].xref} 0 R {view}]>>")
-        src.xref_set_key(link, "A", "<</S/GoTo/D/there>>")
-    else:
-        links.lead(src[0], link, target, view)
+    for xref in (src[0].get_links()[0]["xref"], src.get_outline_xrefs()[0]):
+        if named:
+            src.xref_set_key(xref, "Dest", "null")
+            src.xref_set_key(xref, "A", "<</S/GoTo/D/there>>")
+        else:
+            links.lead(src, xref, target, view)
     return pymupdf.open("pdf", src.tobytes())

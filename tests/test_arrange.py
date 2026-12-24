@@ -176,7 +176,7 @@ def test_links_keep_their_view(named, view):
     if named:
         src.xref_set_key(src.pdf_catalog(), "Dests", f"<< /there [{src[2].xref} 0 R {view}] >>")
     else:
-        links.lead(src[0], src[0].get_links()[0]["xref"], 2, view)
+        links.lead(src, src[0].get_links()[0]["xref"], 2, view)
     src = pymupdf.open("pdf", src.tobytes())
     built = Arrangement(src).build([PageRef(0, 2), PageRef(0, 0)])
     assert _view_of_link(built, 1) == (0, view)
@@ -201,5 +201,18 @@ def test_links_to_missing_pages_are_dropped():
 
 def test_tiny_coordinates_are_written_without_exponents():
     src = _linked()
-    links.lead(src[0], src[0].get_links()[0]["xref"], 2, "/XYZ 0.00001 300 0")
+    links.lead(src, src[0].get_links()[0]["xref"], 2, "/XYZ 0.00001 300 0")
     assert _view_of_link(src, 0) == (2, "/XYZ 0 300 0")
+
+
+def test_named_outline_entries_survive():
+    doc = _linked(named=True)
+    doc.set_toc([[1, "there", 3], [1, "gone", 2], [1, "web", -1, {"kind": pymupdf.LINK_URI, "uri": "https://a.example"}]])
+    xref = doc.get_outline_xrefs()[0]
+    doc.xref_set_key(xref, "Dest", "null")
+    doc.xref_set_key(xref, "A", "<</S/GoTo/D/there>>")
+    apply(doc, [PageRef(0, 2), PageRef(0, 0)], [doc])
+    toc = pymupdf.open("pdf", doc.tobytes(garbage=3)).get_toc(simple=False)
+    there, web = toc[0], toc[-1]
+    assert there[1:3] == ["there", 1] and tuple(there[3]["to"]) == pytest.approx((100, 100), abs=0.1)
+    assert web[3]["uri"] == "https://a.example"
