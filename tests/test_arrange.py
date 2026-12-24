@@ -1,7 +1,7 @@
 import pymupdf
 import pytest
 
-from pdfedit import arrange
+from pdfedit import arrange, links
 from pdfedit.areas import pdf_to_view
 from pdfedit.arrange import BLANK, Arrangement, PageRef, apply, export, open_source, parse_pages
 
@@ -159,3 +159,47 @@ def test_writing_never_follows_a_planted_link(tmp_path, monkeypatch):
     with pytest.raises(FileExistsError):
         arrange.replace_file(target, b"data")
     assert victim.read_bytes() == b"mine" and not target.exists()
+
+
+VIEWS = ["/Fit", "/FitH 300", "/FitV 100", "/FitR 10 20 200 300", "/XYZ 100 300 2", "/XYZ null null null"]
+
+
+def _view_of_link(doc, pno):
+    link, = doc[pno].get_links()
+    return links.destination(doc, link)
+
+
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("view", VIEWS)
+def test_links_keep_their_view(named, view):
+    src = _linked(named)
+    if named:
+        src.xref_set_key(src.pdf_catalog(), "Dests", f"<< /there [{src[2].xref} 0 R {view}] >>")
+    else:
+        links.lead(src[0], src[0].get_links()[0]["xref"], 2, view)
+    src = pymupdf.open("pdf", src.tobytes())
+    built = Arrangement(src).build([PageRef(0, 2), PageRef(0, 0)])
+    assert _view_of_link(built, 1) == (0, view)
+    apply(src, [PageRef(0, 2), PageRef(0, 0)], [src])
+    assert _view_of_link(src, 1) == (0, view)
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_links_of_duplicated_pages_stay_within_their_copy(named):
+    doc = _linked(named)
+    apply(doc, [PageRef(0, p) for p in (0, 1, 2, 0, 1, 2)], [doc])
+    doc = pymupdf.open("pdf", doc.tobytes(garbage=3))
+    assert [_view_of_link(doc, i)[0] for i in (0, 3)] == [2, 5]
+
+
+def test_links_to_missing_pages_are_dropped():
+    src = _linked()
+    link = src[0].get_links()[0]["xref"]
+    src.xref_set_key(link, "A", f"<</S/GoTo/D[{src.pdf_catalog()} 0 R /Fit]>>")
+    assert not Arrangement(src).build([PageRef(0, 0), PageRef(0, 2)])[0].get_links()
+
+
+def test_tiny_coordinates_are_written_without_exponents():
+    src = _linked()
+    links.lead(src[0], src[0].get_links()[0]["xref"], 2, "/XYZ 0.00001 300 0")
+    assert _view_of_link(src, 0) == (2, "/XYZ 0 300 0")

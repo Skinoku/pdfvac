@@ -162,8 +162,12 @@ or left it untouched: pixels of scans, vector lines and text alike.
   the toolbar, change its size.
 
 Letters are taken whole, when their middle is in the area, and stay editable
-text. Erased pixels take the colour of the paper around them. Content nested in
-form XObjects, as OCR tools and scanners write it, is first unpacked into the page.
+text. Erased pixels take the colour of the paper around them, or white where little
+of what surrounds them is light. Content nested in form XObjects, as OCR tools and
+scanners write it, is first unpacked into the page, except optional content (layers)
+and groups that are blended with the page as one. Those are erased, moved and copied by
+area, like drawings; on a page that has text in one, selecting text may fail to cut,
+copy or move it.
 Moving and cutting leave fills that extend beyond the area on every side, such as
 the shading of a table.
 

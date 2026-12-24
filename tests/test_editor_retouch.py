@@ -206,3 +206,20 @@ def test_tools_show_only_icons_and_their_name_on_hover(win):
         button = bar.widgetForAction(action)
         assert button.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly
         assert button.toolTip().startswith(name)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_copying_a_moved_piece_does_not_mark_a_saved_document_as_modified(win, monkeypatch, fails):
+    win.a_tool_select.trigger()
+    _drag(win.view, (40, 190), (160, 210))
+    _drag(win.view, (100, 200), (100, 250))
+    win.doc.modified = False
+    if fails:
+        def fail(*_):
+            raise ValueError
+        monkeypatch.setattr(win.doc, "lift_region", fail)
+        monkeypatch.setattr(QtWidgets.QMessageBox, "exec", lambda *_: 0)
+        for name in ("warning", "critical"):
+            monkeypatch.setattr(QtWidgets.QMessageBox, name, lambda *_: None)
+    win.a_copy.trigger()
+    assert not win.doc.modified and win.a_undo.isEnabled() and win.a_paste.isEnabled() != fails

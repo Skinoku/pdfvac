@@ -10,14 +10,15 @@ import numpy as np
 import pymupdf
 
 from .areas import pdf_to_view
-from .content import (MAX_CONTENT, Glyph, Walk, balanced, erased_others, matrix, page_glyphs, renamed, resources_used,
-                      set_contents, text_blocks)
+from .content import (MAX_CONTENT, PATH, Glyph, Walk, balanced, erased_others, matrix, operators, page_glyphs, renamed,
+                      resources_used, set_contents, text_blocks)
 from .erase import JPEG, erase_bilevel, erase_pixels, image_pixels, is_bilevel
 from .writer import erase_text, own_resources, resources_dict
 
 _FILLS = {b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*"}
 _STROKES = {b"S", b"s", b"B", b"B*", b"b", b"b*"}
 _NUMBERED = re.compile(rb"/([^\s/<>\[\]()]+)\s*<<[^<>]*/MCID\s+\d+[^<>]*>>\s*BDC\b")
+_BLENDED = re.compile(r"/BM\b(?!\s*/(?:Normal|Compatible)\b)")
 _MULTIPLY = ("ExtGState", "RtMultiply")
 FAR = 20000.0  # pt; beyond any page
 GRID = 64  # cells a side, to tell how much of a form or inline image an area covers
@@ -137,6 +138,50 @@ def _along(segments: np.ndarray, aside: float) -> np.ndarray:
     return np.concatenate(out)
 
 
+def _ends(segments: np.ndarray, half: float, cap: int, join: int, limit: float) -> np.ndarray:
+    """The outermost points of a stroke's caps and joins."""
+    out: list[np.ndarray] = []
+
+    def arc(p: np.ndarray, d: np.ndarray, spread: float) -> None:
+        for t in np.linspace(-spread, spread, 7):
+            c, s = np.cos(t), np.sin(t)
+            out.append(p + half * np.array([c * d[0] - s * d[1], s * d[0] + c * d[1]]))
+
+    def corner(p: np.ndarray, d: np.ndarray, e: np.ndarray) -> None:
+        tip = d - e
+        size = float(np.hypot(*tip))  # twice the cosine of half the angle between the segments
+        if size < 0.2:  # as between the chords of a curve: nothing sticks out
+            return
+        sine = max(0.0, 1 - size ** 2 / 4) ** 0.5
+        if join == 1:
+            arc(p, tip / size, np.arcsin(min(1.0, size / 2)))
+        elif join == 0 and sine * limit >= 1:
+            out.append(p + half / sine * tip / size)
+
+    breaks = np.nonzero(np.abs(segments[1:, 0] - segments[:-1, 1]).max(1) > 1e-6)[0] + 1
+    for line in np.split(segments, breaks):
+        steps = line[:, 1] - line[:, 0]
+        lengths = np.hypot(*steps.T)
+        real = lengths > 1e-6
+        if not real.any():
+            if cap:
+                arc(line[0, 0], np.array([1.0, 0.0]), np.pi)
+            continue
+        line, dirs = line[real], steps[real] / lengths[real, None]
+        for i in range(1, len(line)):
+            corner(line[i, 0], dirs[i - 1], dirs[i])
+        if np.abs(line[-1, 1] - line[0, 0]).max() <= 1e-6:
+            corner(line[0, 0], dirs[-1], dirs[0])
+            continue
+        for p, d in ((line[0, 0], -dirs[0]), (line[-1, 1], dirs[-1])):
+            if cap == 1:
+                arc(p, d, np.pi / 2)
+            elif cap == 2:
+                normal = np.array([-d[1], d[0]])
+                out += [p + half * (d + normal), p + half * (d - normal)]
+    return np.array(out).reshape(-1, 2)
+
+
 def _path_hit(walk: Walk, op: bytes, region: Region) -> tuple[bool, bool] | None:
     """(whole, backdrop) when the painted path meets the region."""
     segments = _segments(walk)
@@ -153,6 +198,10 @@ def _path_hit(walk: Walk, op: bytes, region: Region) -> tuple[bool, bool] | None
     if x1 < box.x0 or x0 > box.x1 or y1 < box.y0 or y0 > box.y1:
         return None
     sides = [region.contains(_along(segments, aside)) for aside in ((0, 0.9 * half, -0.9 * half) if half else (0,))]
+    if half:
+        cap, join, limit = (float((walk.value(op) or default).split()[0])
+                            for op, default in ((b"J", b"0"), (b"j", b"0"), (b"M", b"10")))
+        sides.append(region.contains(_ends(segments, 0.9 * half, int(cap), int(join), limit)))
     if any(s.any() for s in sides):
         return all(s.all() for s in sides), False
     if op in _FILLS:
@@ -240,6 +289,17 @@ def _hits(page: pymupdf.Page, data: bytes, region: Region) -> Iterator[_Hit]:
             yield hit
 
 
+def _parts(hit: _Hit, data: bytes) -> tuple[bytes, bytes]:
+    """What the drawing is made of, without the state operators that some producers put inside a path; and those."""
+    src = data[hit.start:hit.end]
+    if hit.op not in _FILLS | _STROKES:
+        return src, b""
+    drawing, state = [], []
+    for op, start, end in operators(src):
+        (drawing if op in PATH or op == hit.op else state).append(src[start:end])
+    return (b" ".join(drawing), b" ".join(state) + b" ") if state else (src, b"")
+
+
 def _clip(region: Region, ctm: pymupdf.Matrix, outside: bool) -> bytes:
     rings = [np.array([(-FAR, -FAR), (FAR, -FAR), (FAR, FAR), (-FAR, FAR)])] if outside else []
     out = []
@@ -276,16 +336,37 @@ def _add_resources(page: pymupdf.Page, data: bytes, resources: dict[tuple[str, s
     return renamed(data, names) if names else data
 
 
-def _unpackable(doc: pymupdf.Document, xref: int, walk: Walk) -> bool:
+def _blends(doc: pymupdf.Document, xref: int, outer: Lookup, depth: int = 0) -> bool:
+    """Whether anything in the form is blended with what is under it, other than by covering it."""
+    if depth > MAX_FORM_DEPTH:
+        return True
+    kind, val = doc.xref_get_key(xref, "Resources")
+    lookup = outer if kind == "null" else \
+        _lookup(doc, *((int(val.split()[0]), "") if kind == "xref" else (xref, "Resources/")))
+    for (category, _), value in resources_used(doc.xref_stream(xref) or b"", lookup).items():
+        ref = int(value.split()[0]) if value.endswith(" 0 R") else 0
+        if category == "ExtGState" and _BLENDED.search(doc.xref_object(ref) if ref else value):
+            return True
+        if category == "XObject" and ref and doc.xref_get_key(ref, "Subtype")[1] == "/Form" \
+                and _blends(doc, ref, lookup, depth + 1):
+            return True
+    return False
+
+
+def _unpackable(doc: pymupdf.Document, xref: int, walk: Walk, lookup: Lookup) -> bool:
     if any(doc.xref_get_key(xref, k)[0] != "null" for k in ("OC", "Ref")) or len(_numbers(doc, xref, "BBox")) != 4:
         return False
+    if doc.xref_get_key(xref, "Group")[0] == "null":
+        return True
     # a group is blended as one: its parts can only stand alone when nothing is blended
-    return doc.xref_get_key(xref, "Group")[0] == "null" or walk.value(b"gs") is None
+    knockout = doc.xref_get_key(xref, "Group/K")[1] == "true"
+    return walk.value(b"gs") is None and not knockout and not _blends(doc, xref, lookup)
 
 
 def _unpack_forms(page: pymupdf.Page) -> None:
     """Draws the content of form XObjects directly: scanners and OCR tools nest images and text in them."""
     doc = page.parent
+    own_resources(doc, page)
     for _ in range(MAX_FORM_DEPTH):
         data, lookup = page.read_contents(), _page_lookup(page)
         walk = Walk(data)
@@ -295,7 +376,7 @@ def _unpack_forms(page: pymupdf.Page) -> None:
             if op != b"Do":
                 continue
             xref, kind = _xobject(doc, lookup, data[start:end])
-            if kind == "/Form" and _unpackable(doc, xref, walk):
+            if kind == "/Form" and _unpackable(doc, xref, walk, lookup):
                 size += len(doc.xref_stream(xref) or b"")
                 if size <= MAX_CONTENT:
                     found.append((start, end, xref))
@@ -447,8 +528,8 @@ def _erase(page: pymupdf.Page, region: Region, backdrops: bool) -> bool:
     for hit in _hits(page, data, region):
         if hit.backdrop and not backdrops:
             continue
-        src = data[hit.start:hit.end]
-        out.append(data[last:hit.start])
+        src, state = _parts(hit, data)
+        out += [data[last:hit.start], state]
         last = hit.end
         if hit.whole:
             continue
@@ -469,7 +550,7 @@ def _lift(page: pymupdf.Page, region: Region) -> tuple[bytes, dict[tuple[str, st
     for hit in _hits(page, data, region):
         if hit.backdrop:
             continue
-        src = data[hit.start:hit.end]
+        src, _ = _parts(hit, data)
         crop = _crop_image(doc, hit.image, hit.mask) if hit.image and not hit.whole else None
         if crop:
             new, place, opaque = crop

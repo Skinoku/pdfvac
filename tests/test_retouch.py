@@ -239,3 +239,76 @@ def test_saved_file_is_sound(tmp_path):
 def test_balanced_closes_what_the_stream_leaves_open():
     assert balanced(b"q 1 0 0 1 5 5 cm Q") == b"q 1 0 0 1 5 5 cm Q\n"
     assert balanced(b"2 w q 1 0 0 1 5 5 cm").split() == b"q 2 w q 1 0 0 1 5 5 cm Q Q".split()
+
+
+def _page(content: bytes, resources="<<>>") -> pymupdf.Document:
+    src = pymupdf.open()
+    page = src.new_page(width=300, height=200)
+    xref = src.get_new_xref()
+    src.update_object(xref, "<<>>")
+    src.update_stream(xref, content)
+    src.xref_set_key(page.xref, "Contents", f"{xref} 0 R")
+    src.xref_set_key(page.xref, "Resources", resources)
+    return src
+
+
+def _form(src, content: bytes, entries="") -> int:
+    xref = src.get_new_xref()
+    src.update_object(xref, f"<</Type/XObject/Subtype/Form/BBox[0 0 300 200]{entries}>>")
+    src.update_stream(xref, content)
+    return xref
+
+
+@pytest.mark.parametrize("setup, path, whole, partial", [
+    ("2 J", "100 100 m 200 100 l", (75, 85, 225, 115), (95, 85, 205, 115)),
+    ("1 J", "100 100 m 200 100 l", (75, 85, 225, 115), (95, 85, 205, 115)),
+    ("0 J", "100 100 m 200 100 l", (99, 85, 201, 115), None),
+    ("0 j", "100 50 m 150 150 l 200 50 l", (80, 20, 220, 160), (80, 38, 220, 160)),
+    ("2 j", "100 50 m 150 150 l 200 50 l", (80, 38, 220, 160), None),
+])
+def test_a_stroke_is_whole_only_with_its_caps_and_joins(setup, path, whole, partial):
+    source = _page(f"20 w {setup} {path} S".encode())
+    doc = _open(source)
+    doc.erase_region(0, Region.rect(*whole))
+    assert not doc.doc[0].get_drawings()
+    if partial:
+        doc = _open(source)
+        doc.erase_region(0, Region.rect(*partial))
+        assert doc.doc[0].get_drawings() and _gray(doc).min() < 50
+
+
+def test_state_set_inside_an_erased_path_still_counts():
+    source = _page(b"20 120 30 30 re 0 0 1 rg f 100 120 30 30 re f")
+    want = source[0].get_pixmap().pixel(115, 65)
+    for region in (Region.rect(10, 40, 60, 90), Region.rect(30, 40, 60, 90)):
+        doc = _open(source)
+        doc.erase_region(0, region)
+        assert doc.doc[0].get_pixmap().pixel(115, 65) == want == (0, 0, 255)
+
+
+def test_a_group_that_blends_inside_is_not_taken_apart():
+    source = _page(b"1 1 0 rg 0 0 300 200 re f /F Do")
+    state = "/Resources<</ExtGState<</M<</BM/Multiply>>>>>>/Group<</S/Transparency/I true>>"
+    xref = _form(source, b"/M gs 0 1 1 rg 20 120 30 30 re f 100 120 30 30 re f", state)
+    source.xref_set_key(source[0].xref, "Resources", f"<</XObject<</F {xref} 0 R>>>>")
+    doc = _open(source)
+    want = doc.doc[0].get_pixmap().pixel(115, 65)
+    doc.erase_region(0, Region.rect(15, 45, 55, 85))
+    pix = doc.doc[0].get_pixmap()
+    assert pix.pixel(115, 65) == want == (0, 255, 255) and pix.pixel(35, 65) != want
+
+
+def test_inherited_resources_are_found():
+    source = _page(b"/F Do")
+    xref = _form(source, b"20 120 30 30 re f 100 120 30 30 re f")
+    parent = int(source.xref_get_key(source[0].xref, "Parent")[1].split()[0])
+    source.xref_set_key(parent, "Resources", f"<</XObject<</F {xref} 0 R>>>>")
+    source.xref_set_key(source[0].xref, "Resources", "null")
+    doc = _open(source)
+    before = _gray(doc)
+    assert doc.move_region(0, Region.rect(15, 45, 55, 85), 0, 60)
+    gray = _gray(doc)
+    assert gray[45:85, 15:55].min() == 255 and gray[112:138, 22:48].max() == 0
+    assert (gray[:, 90:] == before[:, 90:]).all()
+    doc.undo()
+    assert (_gray(doc) == before).all()

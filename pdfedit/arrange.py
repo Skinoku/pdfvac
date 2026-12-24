@@ -9,6 +9,7 @@ import secrets
 from dataclasses import dataclass, replace
 from itertools import groupby
 from pathlib import Path
+from typing import Callable, Iterator
 
 import pymupdf
 
@@ -148,6 +149,10 @@ def apply(doc: pymupdf.Document, refs: list[PageRef], sources: list[pymupdf.Docu
     """Rearranges the document in place, which keeps its outline, links and metadata."""
     if not refs:
         raise ValueError("a document needs at least one page")
+    originals = {doc.page_xref(i): i for i in range(len(doc))}
+    for pno in {r.page for r in refs if r.source == 0}:
+        for xref, target, view in list(_own_links(doc[pno])):
+            links.lead(doc[pno], xref, target, view)  # select() drops the named destinations
     order: list[int] = []
     used: set[int] = set()
     for own, run in groupby(refs, lambda r: r.source == 0):
@@ -165,6 +170,7 @@ def apply(doc: pymupdf.Document, refs: list[PageRef], sources: list[pymupdf.Docu
             used.add(ref.page)
     doc.select(order)
     _restore_links(doc, refs, [None, *sources[1:]])
+    _retarget_links(doc, refs, originals)
     for i, ref in enumerate(refs):
         _turn(doc[i], ref)
 
@@ -225,18 +231,25 @@ def _append(doc: pymupdf.Document, refs: list[PageRef], sources: list[pymupdf.Do
         i += n
 
 
-def _restore_links(doc: pymupdf.Document, refs: list[PageRef], sources: list[pymupdf.Document | None],
-                   first: int = 0) -> None:
-    """Redoes the internal links of the pages, which start at `first`: insert_pdf leaves out those between
-    separate runs and the named ones, and misplaces those to pages rotated or sized differently.
-
-    Pages without a source keep their own. To be called before the pages are turned."""
+def _targets(refs: list[PageRef]) -> Callable[[int, int], int | None]:
+    """(row, page of the same source) -> the row a link there should lead to: the copy of that page nearest to it."""
     runs, rows = [0] * len(refs), {}
     for i, ref in enumerate(refs):
         rows.setdefault((ref.source, ref.page), []).append(i)
         if i:
             last = refs[i - 1]
             runs[i] = runs[i - 1] + ((ref.source, ref.page) != (last.source, last.page + 1))
+    return lambda i, page: min(rows.get((refs[i].source, page), []), key=lambda t: (runs[t] != runs[i], abs(t - i)),
+                               default=None)
+
+
+def _restore_links(doc: pymupdf.Document, refs: list[PageRef], sources: list[pymupdf.Document | None],
+                   first: int = 0) -> None:
+    """Redoes the internal links of the pages, which start at `first`: insert_pdf leaves out those between
+    separate runs and the named ones, and misplaces those to pages rotated or sized differently.
+
+    Pages without a source keep their own."""
+    target_of = _targets(refs)
     for i, ref in enumerate(refs):
         source = None if ref.source == BLANK else sources[ref.source]
         if not source:
@@ -246,13 +259,35 @@ def _restore_links(doc: pymupdf.Document, refs: list[PageRef], sources: list[pym
             if link["kind"] in links.INTERNAL:
                 page.delete_link(link)
         for link in source[ref.page].get_links():
-            targets = rows.get((ref.source, link.get("page")), [])
-            if link["kind"] not in links.INTERNAL or not targets:
+            found = links.destination(source, link) if link["kind"] in links.INTERNAL else None
+            target = target_of(i, found[0]) if found else None
+            if target is None:
                 continue
-            target = first + min(targets, key=lambda t: (runs[t] != runs[i], abs(t - i)))
-            to = links.place(source, link, link["page"])
-            page.insert_link({"kind": pymupdf.LINK_GOTO, "from": links.for_link(page, link["from"]), "page": target,
-                              "to": links.for_link(doc[target], to), "zoom": link.get("zoom") or 0})
+            page.insert_link({"kind": pymupdf.LINK_GOTO, "from": links.for_link(page, link["from"]),
+                              "page": first + target, "to": pymupdf.Point(0, 0)})
+            links.lead(page, page.annot_xrefs()[-1][0], first + target, found[1])
+
+
+def _own_links(page: pymupdf.Page) -> Iterator[tuple[int, int, str]]:
+    """(xref, page it leads to, view of it) of each internal link."""
+    for link in page.get_links():
+        if link["kind"] in links.INTERNAL and link["xref"] and (found := links.destination(page.parent, link)):
+            yield link["xref"], *found
+
+
+def _retarget_links(doc: pymupdf.Document, refs: list[PageRef], originals: dict[int, int]) -> None:
+    """Makes the links of duplicated pages lead to the pages of the same copy.
+
+    originals: page xref -> its old number."""
+    target_of = _targets(refs)
+    for i, ref in enumerate(refs):
+        if ref.source != 0:
+            continue
+        for xref, page, view in list(_own_links(doc[i])):
+            old = originals.get(doc.page_xref(page))
+            target = None if old is None else target_of(i, old)
+            if target not in (None, page):
+                links.lead(doc[i], xref, target, view)
 
 
 def _turn(page: pymupdf.Page, ref: PageRef) -> None:

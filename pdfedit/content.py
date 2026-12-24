@@ -17,7 +17,7 @@ _SIMPLE = re.compile(rb"\s*((?:[-+.\d]+\s+)*)([A-Za-z]+[01]?\*?|['\"])(?=[\s/\[(
 _WORDS = {b"true", b"false", b"null", b"ID"}
 _INLINE_END = re.compile(rb"\sEI(?=\s|$)")
 
-_PATH = {b"m", b"l", b"c", b"v", b"y", b"h", b"re"}
+PATH = {b"m", b"l", b"c", b"v", b"y", b"h", b"re"}
 _PAINT = {b"S", b"s", b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"n"}
 _LAST_WINS = {b"w", b"J", b"j", b"M", b"d", b"ri", b"i", b"CS", b"cs", b"SC", b"SCN", b"sc", b"scn", b"G", b"g",
               b"RG", b"rg", b"K", b"k", b"Tc", b"Tw", b"Tz", b"TL", b"Tf", b"Tr", b"Ts"}
@@ -36,7 +36,7 @@ class Placement:
     clipped: bool
 
 
-def _operators(data: bytes):
+def operators(data: bytes):
     """Yields (operator, start of its operands, end)."""
     pos, start = 0, None
     while pos < len(data):
@@ -68,7 +68,7 @@ def _operators(data: bytes):
 
 
 class Walk:
-    """Yields a stream's operators like _operators, keeping track of the graphics state they run in."""
+    """Yields a stream's operators like operators, keeping track of the graphics state they run in."""
 
     def __init__(self, data: bytes):
         self.data = data
@@ -92,7 +92,7 @@ class Walk:
         return next((s for lv in reversed(self.levels) for o, s in reversed(lv) if o == op), None)
 
     def __iter__(self):
-        for op, start, end in _operators(self.data):
+        for op, start, end in operators(self.data):
             src = self.data[start:end]
             top = self.levels[-1]
             if op == b"q":
@@ -105,7 +105,7 @@ class Walk:
             elif op == b"cm":
                 top.append((op, src))
                 self.ctms[-1] = pymupdf.Matrix(*map(float, src.split()[:6])) * self.ctm
-            elif op in _PATH:
+            elif op in PATH:
                 if not self.path:
                     self.path_start = start
                 self.path.append((op, src))
@@ -262,7 +262,7 @@ def _without(data: bytes, glyphs: list[Glyph], erased: list[bool], lengths: dict
         p = g.origin * ~view * ~ctm
         return matrix(pymupdf.Matrix(line.a, line.b, line.c, line.d, p.x - rise * line.c, p.y - rise * line.d)).encode() + b" Tm "
 
-    for op, start, end in _operators(data):
+    for op, start, end in operators(data):
         if op == b"q":
             stack.append((ctm, font, rise, leading))
         elif op == b"Q":
@@ -420,7 +420,7 @@ _NAME = re.compile(rb"/[^\s()<>\[\]{}/%]+")
 
 def _named(data: bytes):
     """Yields (category, name, start, end) of each resource the stream refers to."""
-    for op, start, end in _operators(data):
+    for op, start, end in operators(data):
         category = _CATEGORY.get(op)
         if not category:
             continue

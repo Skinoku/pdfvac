@@ -146,12 +146,14 @@ class RetouchMode(QObject):
         if floating and floating.fragment:
             doc.clipboard = floating.fragment
         else:
+            modified = doc.modified
             if floating:
                 doc.undo()
             found: list[Fragment | None] = []
             self.view._try(lambda: found.append(doc.lift_region(pno, floating.source if floating else region)))
             if floating:
                 doc.redo()
+                doc.modified = modified
             if found and found[0]:
                 doc.clipboard = found[0]
         self.changed.emit()
