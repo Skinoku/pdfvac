@@ -192,3 +192,13 @@ def test_a_failed_save_keeps_the_previous_file(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         builder.save(str(out))
     assert out.read_bytes() == b"previous" and list(tmp_path.iterdir()) == [out]
+
+
+@pytest.mark.parametrize("spec", ["0", "3-", "9"])
+def test_clearscan_refuses_pages_that_do_not_exist(tmp_path, spec, capsys):
+    doc = pymupdf.open()
+    doc.new_page()
+    doc.save(tmp_path / "a.pdf")
+    with pytest.raises(SystemExit):
+        _cli(tmp_path / "a.pdf", "--pages", spec)
+    assert "from 1 to 1" in capsys.readouterr().err

@@ -82,8 +82,7 @@ def test_dialog_offers_the_rest_only_for_areas(app):
     assert not dialog.ok.isEnabled()
 
 
-def test_dialog_remembers_the_handwriting_choice(app, tmp_path):
-    QSettings.setPath(QSettings.defaultFormat(), QSettings.Scope.UserScope, str(tmp_path))
+def test_dialog_remembers_the_handwriting_choice(app):
     dialog = ClearScanDialog()
     assert dialog.handwriting.value() == "image"
     dialog.handwriting.select("text")
@@ -93,8 +92,7 @@ def test_dialog_remembers_the_handwriting_choice(app, tmp_path):
     assert ClearScanDialog().handwriting.value() == "text"
 
 
-def test_an_unknown_stored_choice_is_ignored(app, tmp_path):
-    QSettings.setPath(QSettings.defaultFormat(), QSettings.Scope.UserScope, str(tmp_path))
+def test_an_unknown_stored_choice_is_ignored(app):
     QSettings("pdfvac", "pdfedit").setValue("handwriting", "neither")
     assert ClearScanDialog().handwriting.value() == "image"
 

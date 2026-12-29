@@ -11,7 +11,7 @@ os.environ.setdefault("PDFEDIT_LANG", "en")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 
 import pymupdf  # noqa: E402
-from PySide6.QtCore import QProcess, QSettings, QTimer  # noqa: E402
+from PySide6.QtCore import QProcess, QTimer  # noqa: E402
 
 from pdfedit.editor import pdfvac_tools as tools  # noqa: E402
 from pdfedit.editor.document import EditableDocument  # noqa: E402
@@ -22,8 +22,7 @@ needs_gs = pytest.mark.skipif(not shutil.which("gs"), reason="needs Ghostscript"
 
 
 @pytest.fixture(scope="module", autouse=True)
-def app(tmp_path_factory):
-    QSettings.setPath(QSettings.Format.NativeFormat, QSettings.Scope.UserScope, str(tmp_path_factory.mktemp("cfg")))
+def app():
     return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 

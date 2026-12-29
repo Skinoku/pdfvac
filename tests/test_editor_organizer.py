@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("PDFEDIT_LANG", "en")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 
-from PySide6.QtCore import QMimeData, QPointF, QSettings, Qt, QUrl  # noqa: E402
+from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl  # noqa: E402
 from PySide6.QtGui import QDropEvent  # noqa: E402
 
 from pdfedit.editor import organizer as module  # noqa: E402
@@ -120,8 +120,6 @@ def test_inserting_a_dropped_file(org, tmp_path, monkeypatch):
 
 
 def test_exporting(org, tmp_path, monkeypatch):
-    QSettings.setPath(QSettings.defaultFormat(), QSettings.Scope.UserScope, str(tmp_path / "cfg"))
-    org.settings = QSettings("pdfvac", "pdfedit")
     monkeypatch.setattr(module.QMessageBox, "information", lambda *a: None)
     monkeypatch.setattr(module.QFileDialog, "getSaveFileName", lambda *a, **k: (str(tmp_path / "part"), ""))
     monkeypatch.setattr(module.QFileDialog, "getExistingDirectory", lambda *a, **k: str(tmp_path))

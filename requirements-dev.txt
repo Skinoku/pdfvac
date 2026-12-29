@@ -1,0 +1,2 @@
+-r requirements-pdfedit.txt
+pytest>=8.0

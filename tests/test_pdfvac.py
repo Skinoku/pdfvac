@@ -81,17 +81,6 @@ def test_unfinished_output_is_private_and_not_taken_as_input(tmp_path, monkeypat
     assert dst.read_text() == "done" and sorted(tmp_path.iterdir()) == [src, dst]
 
 
-@pytest.mark.parametrize("spec", ["0", "3-", "9"])
-def test_clearscan_refuses_pages_that_do_not_exist(tmp_path, spec, capsys):
-    from pdfedit.__main__ import main
-    doc = pymupdf.open()
-    doc.new_page()
-    doc.save(tmp_path / "a.pdf")
-    with pytest.raises(SystemExit):
-        main(["clearscan", str(tmp_path / "a.pdf"), "--pages", spec])
-    assert "from 1 to 1" in capsys.readouterr().err
-
-
 def _main(monkeypatch, *args):
     monkeypatch.setattr(sys, "argv", ["pdfvac.py", *(str(a) for a in args)])
     with pytest.raises(SystemExit) as e:

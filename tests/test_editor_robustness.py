@@ -362,19 +362,21 @@ def test_fake_bold_inside_a_form_can_be_edited():
     assert _words(doc) == ["Changed"]
 
 
-def test_text_with_marks_can_be_edited_again():
+@pytest.mark.parametrize("text", ["x\u0323\u0301x and q\u0301", "\u0e01\u0e33 again"])
+def test_text_with_marks_can_be_edited_again(text):
     doc = _open(_pdf())
-    for text in ("x\u0323\u0301x and q\u0301", "\u0e01\u0e33 again"):
-        try:
-            doc.add_text(0, _para(doc, text), Frame(72, 200, 300))
-        except ValueError:
-            continue  # no Thai font
-        block, = doc.blocks(0)
-        assert unicodedata.normalize("NFD", block.text) == text
-        doc.replace_block(block, block.paras)
-        assert unicodedata.normalize("NFD", doc.blocks(0)[0].text) == text
-        doc.replace_block(doc.blocks(0)[0], [])
-        assert _words(doc) == []
+    try:
+        doc.add_text(0, _para(doc, text), Frame(72, 200, 300))
+    except ValueError as e:
+        if "no installed font" not in str(e):
+            raise
+        pytest.skip(str(e))
+    block, = doc.blocks(0)
+    assert unicodedata.normalize("NFD", block.text) == text
+    doc.replace_block(block, block.paras)
+    assert unicodedata.normalize("NFD", doc.blocks(0)[0].text) == text
+    doc.replace_block(doc.blocks(0)[0], [])
+    assert _words(doc) == []
 
 
 @pytest.mark.parametrize("spacing, drop, own", [(0, 0, True), (3, 0, True), (0, 300, False)])

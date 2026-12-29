@@ -484,7 +484,7 @@ def test_an_image_can_be_made_only_taller(win, app):
     assert new.height == pytest.approx(old.height + 40, abs=2) and new.width == pytest.approx(old.width, abs=0.5)
 
 
-def test_text_that_cannot_be_written_stays_open(win, app, tmp_path, monkeypatch):
+def test_text_that_cannot_be_written_stays_open(win, app, tmp_path):
     view = _load(win, app, _hello())
     errors = []
     view.failed.disconnect()
