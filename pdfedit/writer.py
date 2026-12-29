@@ -423,10 +423,11 @@ class _Output:
 
 
 class PdfBuilder:
-    def __init__(self, catalog: FontCatalog, lang: str = "eng"):
+    def __init__(self, catalog: FontCatalog, lang: str = ""):
+        """`lang` is a Tesseract code; empty: the document doesn't say its language."""
         self.doc = pymupdf.open()
         self.fonts = FontSet(catalog)
-        self.lang = LANGS.get(lang.split("+")[0], "")
+        self.lang = LANGS.get(lang, "")
         self._pages: list[_Output] = []
         self._source: tuple[pymupdf.Document, list[int], list[int]] | None = None
 

@@ -20,6 +20,7 @@ import pymupdf
 from . import glyphs, imaging, layout, match, ocr, recreate, regions
 from .areas import PageAreas, convert as convert_rect, pdf_to_view, text_centre, visible_box
 from .fonts import FontCatalog, advance
+from .language import main_language
 from .model import Line, PageLayout, Paragraph, Rule, Word
 from .writer import PdfBuilder
 
@@ -635,7 +636,8 @@ def _convert(src: Path, dst: Path, opts: Options, catalog: FontCatalog, pages: l
             raise Cancelled
 
     recreated = recreate.recreate([r[1] for _, r in sorted(results.items()) if r[1] is not None], check)
-    builder = PdfBuilder(catalog, opts.lang)
+    texts = (_text(results[p][1]) if results[p][1] else doc[p].get_text() for p in todo)
+    builder = PdfBuilder(catalog, main_language(opts.lang, texts))
     stats = {"converted": 0, "copied": 0, "recreated": len(recreated)}
     for pno in pages:
         check()
@@ -652,6 +654,10 @@ def _convert(src: Path, dst: Path, opts: Options, catalog: FontCatalog, pages: l
     builder.carry_over(doc, pages, [results[p][2] for p in pages])
     builder.save(str(dst), check)
     return stats
+
+
+def _text(page: PageLayout) -> str:
+    return " ".join(w.text for p in page.paragraphs for ln in p.lines for w in ln.words)
 
 
 def _image_to_pdf(path: Path) -> Path:
