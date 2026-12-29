@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("PDFEDIT_LANG", "en")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 
-from PySide6.QtCore import QPointF, QSettings, Qt  # noqa: E402
+from PySide6.QtCore import QPointF, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from pdfedit.editor.app import MainWindow  # noqa: E402
@@ -24,8 +24,7 @@ def app():
 
 
 @pytest.fixture
-def win(app, tmp_path):
-    QSettings.setPath(QSettings.defaultFormat(), QSettings.Scope.UserScope, str(tmp_path))
+def win(app):
     doc = pymupdf.open()
     for _ in range(2):
         page = doc.new_page(width=300, height=400)

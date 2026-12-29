@@ -479,7 +479,7 @@ class MainWindow(QMainWindow):
             return
         if not self.view.commit_edit():
             return
-        dialog = Organizer(self.doc.doc, self.doc.name, self)
+        dialog = Organizer(self.doc.doc, self.doc.name, self, self.doc.path)
         if not dialog.exec():
             return
         try:
@@ -500,8 +500,7 @@ class MainWindow(QMainWindow):
             return
         job = dialog.job()
         run = RunDialog(job, self.doc, dialog.windowTitle(), self)
-        run.exec()
-        if run.succeeded and run.results and job.open_result:
+        if run.exec() and run.results and job.open_result:
             self.open(run.results[0])
 
     # --- ClearScan -----------------------------------------------------------------------
@@ -510,7 +509,7 @@ class MainWindow(QMainWindow):
         if not self.doc or self._job or not self.view.commit_edit():
             return
         dialog = ClearScanDialog(self)
-        if not dialog.exec():
+        if not dialog.exec() or not self._confirm_history_loss():
             return
         self._lang, self._rest = dialog.lang.text().strip(), dialog.rest.value()
         self._handwriting = dialog.handwriting.value()
@@ -523,6 +522,13 @@ class MainWindow(QMainWindow):
         self.areas_label.setText(tr(f"areas_hint_{scope}"))
         self.areas_bar.show()
         self._update_state()
+
+    def _confirm_history_loss(self) -> bool:
+        """ClearScan replaces the document, so what was done before can't be undone any more."""
+        if not (self.doc.modified or self.doc.can_undo() or self.doc.can_redo()):
+            return True
+        return QMessageBox.question(self, tr("clearscan").replace("&", "").rstrip("…"), tr("history_lost")) \
+            == QMessageBox.StandardButton.Yes
 
     def _end_areas(self) -> None:
         self.view.end_areas()

@@ -395,7 +395,7 @@ def recreate(layouts: list[PageLayout], check: Callable[[], None] = lambda: None
 
     `check` is called between the steps, and may raise to stop."""
     clusters: list[_Cluster] = []
-    unknown = sorted((u for p in layouts for u in p.unknown), 
+    unknown = sorted((u for p in layouts for u in p.unknown),
                      key=lambda u: (u.limit is not None, -sum(s.count for s in u.glyphs.shapes.values())))
     for u in unknown:
         check()

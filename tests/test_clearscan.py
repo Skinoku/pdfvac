@@ -136,3 +136,69 @@ def test_cancelling_after_the_last_page_writes_nothing(tmp_path, monkeypatch, st
     with pytest.raises(Cancelled):
         convert(src, out, Options(), cancelled=lambda: bool(stop))
     assert not out.exists()
+
+
+def test_a_page_asked_for_twice_is_converted_once(tmp_path, monkeypatch):
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 100), "one")
+    doc.save(tmp_path / "s.pdf")
+    monkeypatch.setattr(clearscan.ocr, "check_tesseract", lambda lang: None)
+    seen, steps = [], []
+    monkeypatch.setattr(clearscan, "_work", lambda t: seen.append(t[1]) or (t[1], None, 0, 0, 0))
+    convert(tmp_path / "s.pdf", tmp_path / "o.pdf", Options(jobs=1), [0, 0], lambda *step: steps.append(step))
+    assert seen == [0] and steps == [(1, 1)]
+    assert [p.get_text().strip() for p in pymupdf.open(tmp_path / "o.pdf")] == ["one", "one"]
+
+
+def test_default_languages():
+    assert Options().lang == "ita+eng"
+
+
+def _cli(*args):
+    from pdfedit.__main__ import main
+    return main(["clearscan", *(str(a) for a in args)])
+
+
+def test_unreadable_input_is_reported(tmp_path, capsys):
+    (tmp_path / "bad.pdf").write_bytes(b"not a PDF")
+    doc = pymupdf.open()
+    doc.new_page()
+    doc.save(tmp_path / "locked.pdf", encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="x", owner_pw="y")
+    for name in ("missing.pdf", "bad.pdf", "locked.pdf"):
+        assert _cli(tmp_path / name) == 1
+        assert "error: " in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        _cli(tmp_path / "bad.pdf", "--jobs", "-1")
+    assert "negative" in capsys.readouterr().err
+
+
+def test_the_output_folder_is_created(tmp_path, monkeypatch):
+    pymupdf.open().new_page().parent.save(tmp_path / "a.pdf")
+    monkeypatch.setattr(clearscan.ocr, "check_tesseract", lambda lang: None)
+    out = tmp_path / "new" / "a.pdf"
+    assert _cli(tmp_path / "a.pdf", "-o", out, "-j", "1") == 0
+    assert len(pymupdf.open(out)) == 1
+
+
+def test_a_failed_save_keeps_the_previous_file(tmp_path, monkeypatch):
+    out = tmp_path / "o.pdf"
+    out.write_bytes(b"previous")
+    builder = clearscan.PdfBuilder(clearscan.FontCatalog.system())
+    builder.doc.new_page()
+
+    def full(*_):
+        raise OSError("disk full")
+    monkeypatch.setattr("pathlib.Path.replace", full)
+    with pytest.raises(OSError):
+        builder.save(str(out))
+    assert out.read_bytes() == b"previous" and list(tmp_path.iterdir()) == [out]
+
+
+@pytest.mark.parametrize("spec", ["0", "3-", "9"])
+def test_clearscan_refuses_pages_that_do_not_exist(tmp_path, spec, capsys):
+    doc = pymupdf.open()
+    doc.new_page()
+    doc.save(tmp_path / "a.pdf")
+    with pytest.raises(SystemExit):
+        _cli(tmp_path / "a.pdf", "--pages", spec)
+    assert "from 1 to 1" in capsys.readouterr().err

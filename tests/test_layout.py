@@ -43,7 +43,7 @@ def test_tall_word_does_not_glue_two_rows():
     words = [Word("Skill", (10, 10, 60, 30), 90), Word("test", (70, 10, 110, 30), 90), Word("Dettagli", (10, 40, 90, 60), 90),
              Word("dello", (100, 40, 150, 60), 90), Word("TBA", (200, 5, 300, 65), 60)]
     rows = split_rows(Line(words, (10, 5, 300, 65)))
-    assert [[w.text for w in r.words][:2] for r in rows][:1] == [["Skill", "test"]] and len(rows) >= 2
+    assert [[w.text for w in r.words] for r in rows] == [["Skill", "test", "TBA"], ["Dettagli", "dello"]]
 
 
 def test_skewed_line_across_two_columns_stays_one_row():

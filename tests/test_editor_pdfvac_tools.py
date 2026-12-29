@@ -1,3 +1,4 @@
+import io
 import os
 import shutil
 import subprocess
@@ -11,7 +12,7 @@ os.environ.setdefault("PDFEDIT_LANG", "en")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 
 import pymupdf  # noqa: E402
-from PySide6.QtCore import QProcess, QSettings, QTimer  # noqa: E402
+from PySide6.QtCore import QProcess, QTimer  # noqa: E402
 
 from pdfedit.editor import pdfvac_tools as tools  # noqa: E402
 from pdfedit.editor.document import EditableDocument  # noqa: E402
@@ -22,8 +23,7 @@ needs_gs = pytest.mark.skipif(not shutil.which("gs"), reason="needs Ghostscript"
 
 
 @pytest.fixture(scope="module", autouse=True)
-def app(tmp_path_factory):
-    QSettings.setPath(QSettings.Format.NativeFormat, QSettings.Scope.UserScope, str(tmp_path_factory.mktemp("cfg")))
+def app():
     return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
@@ -82,12 +82,12 @@ def test_unavailable_options_are_disabled(monkeypatch):
     assert not d.clean.isEnabled() and not d.remove_background.isEnabled()
 
 
-@pytest.mark.parametrize("fonts, flags", [("keep", []), ("dedup", ["--dedup-font"]), ("shrink", ["--font-aggressivo"])])
+@pytest.mark.parametrize("fonts, flags", [("keep", []), ("dedup", ["--dedup-font"]), ("shrink", ["--shrink-fonts"])])
 def test_optimize_options(fonts, flags):
     d = tools.OptimizeDialog(None)
     d.preset.select("printer")
     d.fonts.select(fonts)
-    assert d.options() == ["--solo-compressione", "--preset=printer", *flags]
+    assert d.options() == ["--compress-only", "--preset=printer", *flags]
 
 
 def test_folder_source_restricts_output(tmp_path, pdf):
@@ -102,11 +102,89 @@ def test_folder_source_restricts_output(tmp_path, pdf):
     assert job.out_dir == tmp_path and not job.open_result
 
 
+def test_outputs_of_earlier_runs_are_not_expected_again(tmp_path):
+    for name in ("a.Pdf", "a_ocr.pdf", "a_ocr_ocr.pdf", "b_compresso.pdf", "b_compresso_ocr.pdf"):
+        (tmp_path / name).touch()
+    d = tools.OcrDialog(None)
+    d.source.select("folder")
+    d.source_path.setText(str(tmp_path))
+    assert d._existing_targets(d.job()) == [tmp_path / "a_ocr.pdf"]
+
+
+def _text_pdf(path, *texts):
+    doc = pymupdf.open()
+    for text in texts:
+        doc.new_page().insert_text((72, 100), text)
+    doc.save(path)
+
+
+def test_pages_are_counted_as_ocrmypdf_does(tmp_path):
+    pytest.importorskip("ocrmypdf")
+    doc = pymupdf.open()
+    for x, text in ((72, "text"), (72, " "), (5000, "off the page"), (72, "")):
+        doc.new_page().insert_text((x, 100), text)
+    doc.save(tmp_path / "a.pdf")
+    assert tools._count_text(tmp_path / "a.pdf") == tools._count_text(io.BytesIO(doc.tobytes())) == (3, 4)
+
+
+def test_leaving_pages_with_text_needs_confirmation(tmp_path, capable, monkeypatch):
+    pytest.importorskip("ocrmypdf")
+    _text_pdf(tmp_path / "a.pdf", "one", "")
+    _text_pdf(tmp_path / "b.pdf", "", "two", "three")
+    _text_pdf(tmp_path / "c_ocr.pdf", "skipped by pdfvac")
+    (tmp_path / "bad.pdf").write_bytes(b"not a PDF")
+    asked, answer = [], QtWidgets.QMessageBox.StandardButton.No
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", lambda *a: asked.append(a[-1]) or answer)
+    accepted = QtWidgets.QDialog.DialogCode.Accepted
+    d = tools.OcrDialog(None)
+    d.source_path.setText(str(tmp_path / "a.pdf"))
+    d.accept()
+    assert "1 of 2" in asked[-1] and d.result() != accepted
+    d.source.select("folder")
+    d.source_path.setText(str(tmp_path))
+    d.accept()
+    assert "3 of 5" in asked[-1] and d.result() != accepted
+    answer = QtWidgets.QMessageBox.StandardButton.Yes
+    d.accept()
+    assert d.result() == accepted and len(asked) == 3
+    d = tools.OcrDialog(EditableDocument(tmp_path / "a.pdf"))
+    d.accept()
+    assert "1 of 2" in asked[-1] and len(asked) == 4
+    d.existing.select("force")
+    d.accept()
+    assert len(asked) == 4
+
+
+@pytest.mark.parametrize("version, needed", [("16.13.0", True), ("17.0.0", False)])
+def test_ocrmypdf_16_always_needs_ghostscript(monkeypatch, version, needed):
+    monkeypatch.setattr(tools.importlib.metadata, "version", lambda _: version)
+    assert ("gs" in tools.OcrDialog(None).tools()) == needed
+
+
+def test_missing_programs_are_named_before_starting(tmp_path, monkeypatch):
+    monkeypatch.setattr(tools, "ocr_needs_ghostscript", lambda: False)
+    _text_pdf(tmp_path / "a.pdf", "")
+    monkeypatch.setattr(tools.shutil, "which", lambda tool: None)
+    warned = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", lambda *a: warned.append(a[-1]))
+    for dialog, setup, names in ((tools.OcrDialog, None, ["tesseract"]),
+                                 (tools.OcrDialog, "pdfa", ["tesseract", "ghostscript"]),
+                                 (tools.OptimizeDialog, None, ["ghostscript"])):
+        d = dialog(None)
+        d.source_path.setText(str(tmp_path / "a.pdf"))
+        if setup:
+            d.format.select(setup)
+        d.accept()
+        assert d.result() != QtWidgets.QDialog.DialogCode.Accepted
+        assert [n for n in ("tesseract", "ghostscript") if n in warned[-1]] == names
+
+
 def test_existing_output_needs_confirmation(tmp_path, monkeypatch):
     (tmp_path / "a.pdf").touch()
-    (tmp_path / "a_compresso.pdf").touch()
+    (tmp_path / "a_compressed.pdf").touch()
     d = tools.OptimizeDialog(None)
     d.source_path.setText(str(tmp_path / "a.pdf"))
+    monkeypatch.setattr(tools.shutil, "which", lambda tool: tool)
     answers = [QtWidgets.QMessageBox.StandardButton.No, QtWidgets.QMessageBox.StandardButton.Yes]
     monkeypatch.setattr(QtWidgets.QMessageBox, "question", lambda *a: answers.pop(0))
     d.accept()
@@ -118,7 +196,7 @@ def test_existing_output_needs_confirmation(tmp_path, monkeypatch):
 @needs_gs
 def test_optimize_open_document_to_file(tmp_path, pdf):
     out = tmp_path / "small.pdf"
-    job = tools.Job(None, ["--solo-compressione"], "_compresso", out, None, False)
+    job = tools.Job(None, ["--compress-only"], "_compressed", out, None, False)
     run = _run(job, EditableDocument(pdf, name="t.pdf"))
     assert run.succeeded, run.log.toPlainText()
     assert run.results == [out] and list(tmp_path.iterdir()) == [out]
@@ -128,7 +206,7 @@ def test_optimize_open_document_to_file(tmp_path, pdf):
 @needs_gs
 def test_failure_is_reported(tmp_path):
     (tmp_path / "bad.pdf").write_text("not a pdf")
-    run = _run(tools.Job(tmp_path / "bad.pdf", ["--solo-compressione"], "_compresso", None, tmp_path, True))
+    run = _run(tools.Job(tmp_path / "bad.pdf", ["--compress-only"], "_compressed", None, tmp_path, True))
     assert not run.succeeded and not run.results
     assert run.log.toPlainText()
 
@@ -158,7 +236,7 @@ def ocr(src, dst, **options):
     pathlib.Path(dst).write_bytes(b"new")
     {ending}
 class Never(Exception): pass
-errors = types.SimpleNamespace(PriorOcrFoundError=Never, ExitCodeException=Never)
+errors = types.SimpleNamespace(ExitCodeException=Never)
 pdfvac.ocrmypdf = types.SimpleNamespace(ocr=ocr, exceptions=errors)
 pdfvac.check_tools = lambda *a: None
 pdfvac.main()
@@ -220,6 +298,79 @@ def test_menu_action_opens_the_result(tmp_path, pdf, monkeypatch):
     win = MainWindow()
     win.open(tmp_path / "a.pdf")
     monkeypatch.setattr(tools.OptimizeDialog, "exec", lambda self: True)
+    shown = []
+
+    def finish(run):  # press the button once it offers to open the result
+        def poll():
+            if run.button.text() == tools.tr("open_the_result"):
+                shown.append(run.status.text())
+                run.button.click()
+        timer = QTimer(run)
+        timer.timeout.connect(poll)
+        timer.start(20)
+        QTimer.singleShot(30000, run.reject)
+        return QtWidgets.QDialog.exec(run)
+    monkeypatch.setattr(tools.RunDialog, "exec", finish)
     win.a_optimize.trigger()
-    assert win.doc.path == tmp_path / "a_compresso.pdf"
+    assert win.doc.path == tmp_path / "a_compressed.pdf"
+    assert "% smaller)" in shown[0]
     win.close()
+
+
+FAKE = """
+import pathlib, sys
+source, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[3])
+for f in [source] if source.is_file() else sorted(source.glob("*.pdf")):
+    data = f.read_bytes()
+    if not f.stem.startswith("same"):
+        (out / f"{f.stem}_compressed.pdf").write_bytes(data[:len(data) // 4] if f.stem != "grown" else data * 2)
+sys.exit(any(source.glob("bad*")) if source.is_dir() else 0)
+"""
+
+
+@pytest.fixture
+def fake_run(tmp_path, monkeypatch):
+    """Runs a stand-in that shrinks files to a quarter, and returns the finished dialog, still open."""
+    script = tmp_path / "fake.py"
+    script.write_text(FAKE)
+    monkeypatch.setattr(tools, "SCRIPT", script)
+
+    def go(source, open_result=False, review=True):
+        run = tools.RunDialog(tools.Job(source, [], "_compressed", None, tmp_path / "out", open_result, review),
+                              None, "t")
+        run.show()
+        deadline = time.monotonic() + 20
+        while run.button.text() == tools.tr("cancel") and time.monotonic() < deadline:
+            QtWidgets.QApplication.processEvents()
+        return run
+    return go
+
+
+def test_the_savings_of_every_file_are_shown(tmp_path, fake_run):
+    folder = tmp_path / "in"
+    folder.mkdir()
+    for name, size in (("a", 2_000_000), ("grown", 200_000), ("same", 1000), ("old_ocr", 1000)):
+        (folder / f"{name}.pdf").write_bytes(b"x" * size)
+    run = fake_run(folder)
+    text = run.status.text()
+    assert "a: 2.00 MB → 500 KB (75% smaller)" in text
+    assert "grown: 200 KB → 400 KB (100% larger)" in text
+    assert "same: no file created" in text
+    assert "Total: 2.20 MB → 900 KB (59% smaller)" in text
+    (folder / "bad.pdf").write_bytes(b"x" * 1000)
+    run = fake_run(folder)
+    text = run.status.text()
+    assert not run.succeeded and "a: 2.00 MB → 500 KB" in text and "no file created" not in text
+
+
+def test_the_result_opens_only_when_asked_after_the_summary(tmp_path, fake_run):
+    (tmp_path / "a.pdf").write_bytes(b"x" * 8000)
+    run = fake_run(tmp_path / "a.pdf", open_result=True)
+    assert run.isVisible() and "8 KB → 2 KB (75% smaller)" in run.status.text()
+    run.reject()
+    assert run.result() == QtWidgets.QDialog.DialogCode.Rejected
+    run = fake_run(tmp_path / "a.pdf", open_result=True)
+    run.button.click()
+    assert run.result() == QtWidgets.QDialog.DialogCode.Accepted
+    run = fake_run(tmp_path / "a.pdf", open_result=True, review=False)
+    assert not run.isVisible() and run.result() == QtWidgets.QDialog.DialogCode.Accepted

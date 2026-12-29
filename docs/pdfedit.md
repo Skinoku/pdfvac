@@ -13,7 +13,7 @@ python -m pdfedit clearscan scan.pdf --background keep   # keep paper texture
 
 | Option | Meaning |
 |---|---|
-| `-l, --lang` | Tesseract languages (default `ita+eng`) |
+| `-l, --lang` | Tesseract languages (default `ita+eng`). With more than one, the PDF is tagged with the one most of the text is in, if that is clear (Italian and English only) |
 | `-j, --jobs` | pages processed in parallel (default: one per core, fewer when free memory is short) |
 | `--pages` | page selection, e.g. `1-3,7` |
 | `--background` | `auto` (default): plain paper is dropped, textured/coloured paper is kept as a low-resolution image; `keep`; `none` |
@@ -24,7 +24,7 @@ python -m pdfedit clearscan scan.pdf --background keep   # keep paper texture
 ## Requirements
 
 - `tesseract` with the language data you use (`tesseract-data-ita`, `tesseract-data-eng`)
-- Python packages: `pymupdf numpy opencv-python-headless fonttools uharfbuzz pillow`
+- Python packages: those in `requirements-pdfedit.txt`, which `pdfedit.sh` installs
 - Fonts: matching uses every installed TrueType/OpenType font with Latin
   letters, including light, black and condensed cuts and the named instances of
   variable fonts. Between look-alikes the common document families win
@@ -125,6 +125,8 @@ it from the file manager onto the window.
 - **ClearScan** (`Ctrl+Shift+R`) makes a scan editable: it runs on the open
   document in the background and opens the result as an unsaved document. It can
   be cancelled at any time.
+  If there are unsaved changes or an undo history, it first asks to continue:
+  neither can be undone in the new document.
   The dialog chooses whether ambiguous text, such as handwriting, is kept as
   image or converted to text. Words kept as image are not part of the editable
   text, so editing the text around them leaves them in place.
@@ -135,6 +137,10 @@ it from the file manager onto the window.
   file or a folder. Options that exclude each other are radio buttons. PDF/A
   and the extra Ghostscript pass are exclusive because the pass strips PDF/A
   conformance. Options the installed tools cannot perform are greyed out.
+  Before starting, a message names any missing program, and OCR asks to
+  continue when pages that already contain text would be left as they are.
+  At the end the window shows the size of each file before and after; after
+  *Optimize PDF* it stays open until the result is opened or the window closed.
   Nothing is written to the destination if the run is cancelled.
 
 - **Organize Pages** (Tools menu, `Ctrl+Shift+O`): thumbnails to reorder by

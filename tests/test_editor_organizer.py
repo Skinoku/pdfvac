@@ -126,8 +126,23 @@ def test_exporting(org, tmp_path, monkeypatch):
     org._select([1, 3])
     org.a_export.trigger()
     assert _texts(pymupdf.open(tmp_path / "part.pdf")) == ["b", "d"]
+    assert org._dir() == str(tmp_path)
     org.a_export_each.trigger()
     assert _texts(pymupdf.open(tmp_path / "book_2.pdf")) == ["b"] and (tmp_path / "book_4.pdf").exists()
+
+
+def test_the_open_file_is_never_an_export_target(org, tmp_path, monkeypatch):
+    org.path = tmp_path / "book_2.pdf"
+    org.path.write_bytes(b"open")
+    warned = []
+    monkeypatch.setattr(module.QMessageBox, "warning", lambda *a: warned.append(a[-1]))
+    monkeypatch.setattr(module.QFileDialog, "getSaveFileName", lambda *a, **k: (str(tmp_path / "book_2"), ""))
+    monkeypatch.setattr(module.QFileDialog, "getExistingDirectory", lambda *a, **k: str(tmp_path))
+    org._select([0, 1])
+    org.a_export.trigger()
+    org.a_export_each.trigger()
+    assert len(warned) == 2 and "book_2.pdf" in warned[0]
+    assert org.path.read_bytes() == b"open" and list(tmp_path.iterdir()) == [org.path]
 
 
 def test_applying_is_one_undoable_step(app, monkeypatch):

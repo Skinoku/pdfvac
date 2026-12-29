@@ -312,3 +312,38 @@ def test_inherited_resources_are_found():
     assert (gray[:, 90:] == before[:, 90:]).all()
     doc.undo()
     assert (_gray(doc) == before).all()
+
+
+def _refer(doc, xref, key, inside=False):
+    """Moves a value, or the first number inside it, to an object of its own."""
+    val = doc.xref_get_key(xref, key)[1]
+    whole = val
+    if inside:
+        val = val.strip("[]").split()[0]
+    ref = doc.get_new_xref()
+    doc.update_object(ref, val)
+    doc.xref_set_key(xref, key, whole.replace(val, f"{ref} 0 R", 1))
+
+
+def test_image_sizes_can_be_references():
+    src = _scan()
+    xref = src[0].get_images()[0][0]
+    for key in ("Width", "Height"):
+        _refer(src, xref, key)
+    doc = _open(src)
+    assert doc.erase_region(0, Region.rect(45, 35, 75, 55))
+    gray = _gray(doc)
+    assert gray[41:49, 51:69].min() > 250 and gray[141:149, 201:219].max() < 5
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_form_boxes_can_be_references(inside):
+    form = pymupdf.open()
+    form.new_page(width=300, height=200).draw_rect(pymupdf.Rect(50, 40, 70, 50), fill=0)
+    src = pymupdf.open()
+    src.new_page(width=300, height=200).show_pdf_page(pymupdf.Rect(0, 0, 300, 200), form, 0)
+    _refer(src, src[0].get_xobjects()[0][0], "BBox", inside)
+    doc = _open(src)
+    assert _gray(doc)[45, 60] < 5
+    assert doc.erase_region(0, Region.rect(45, 35, 75, 55))
+    assert _gray(doc).min() > 250

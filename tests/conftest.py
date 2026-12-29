@@ -23,3 +23,13 @@ def needs_families(*families: str):
     have = FontCatalog.system().families
     missing = [f for f in families if not any(alike in have for g in DEFAULT_FAMILIES if f in g for alike in g)]
     return pytest.mark.skipif(bool(missing), reason=f"fonts not installed: {missing}")
+
+
+@pytest.fixture(autouse=True)
+def own_settings(tmp_path_factory):
+    """Every test starts from the default settings, and never sees or changes the user's."""
+    try:
+        from PySide6.QtCore import QSettings
+    except ImportError:
+        return
+    QSettings.setPath(QSettings.defaultFormat(), QSettings.Scope.UserScope, str(tmp_path_factory.mktemp("settings")))

@@ -8,6 +8,7 @@ import unicodedata
 import zlib
 from dataclasses import dataclass, field, replace
 from itertools import groupby, islice, pairwise
+from pathlib import Path
 from typing import Callable
 
 import pymupdf
@@ -17,6 +18,7 @@ from fontTools.ttLib import TTFont
 
 from . import links
 from .areas import PageAreas, convert, pdf_to_view, text_centre, visible_box
+from .arrange import replace_file
 from .content import Glyph, erase_glyphs, glyphs_at, matrix
 from .erase import erase_converted
 from .fonts import FontCatalog, FontFace, files_covering, font_file, hb_font, metrics
@@ -421,10 +423,11 @@ class _Output:
 
 
 class PdfBuilder:
-    def __init__(self, catalog: FontCatalog, lang: str = "eng"):
+    def __init__(self, catalog: FontCatalog, lang: str = ""):
+        """`lang` is a Tesseract code; empty: the document doesn't say its language."""
         self.doc = pymupdf.open()
         self.fonts = FontSet(catalog)
-        self.lang = LANGS.get(lang.split("+")[0], "")
+        self.lang = LANGS.get(lang, "")
         self._pages: list[_Output] = []
         self._source: tuple[pymupdf.Document, list[int], list[int]] | None = None
 
@@ -549,7 +552,7 @@ class PdfBuilder:
         if self._source:
             self._restore_navigation()
         check()
-        self.doc.save(path, garbage=4, deflate=True, use_objstms=1)
+        replace_file(Path(path), self.doc.tobytes(garbage=4, deflate=True, use_objstms=1))
 
     def _overlay(self, page: pymupdf.Page, out: _Output, struct_doc: int) -> tuple[list[str], list[int]]:
         """Draws the layout on a copied page, whose own content is reduced to the excluded areas."""

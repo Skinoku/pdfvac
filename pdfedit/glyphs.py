@@ -389,8 +389,9 @@ def _reassign(g: _Group, face: FontFace, k: float, dpi: float) -> None:
             w.face = face
         if len(words) == len(ln.words):
             ln.size_px = _snap_size(ln.size_px * k, dpi)
-        elif fitted := [(w.ink[3] - w.ink[1]) / g.cov.shape[0] * CANON for w in ln.words
-                        if w.ink and w.face and sum(map(str.isalnum, w.text)) >= 3 and (g := canon(w.face, w.text))]:
+        elif fitted := [(w.ink[3] - w.ink[1]) / drawn.cov.shape[0] * CANON for w in ln.words
+                        if w.ink and w.face and sum(map(str.isalnum, w.text)) >= 3
+                        and (drawn := canon(w.face, w.text))]:
             ln.size_px = _snap_size(statistics.median(fitted), dpi)
         place_line(ln)
 

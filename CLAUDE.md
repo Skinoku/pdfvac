@@ -25,4 +25,5 @@ Avoid in particular:
 
 ## Tests
 
-Unit tests do NOT go inline in the source file: they live in their directory, pulled in with. Never add an inline.
+Unit tests do NOT go inline in the source file: they live in
+the `tests/` directory. Never add an inline test.

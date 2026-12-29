@@ -1,70 +1,70 @@
 # pdfvac
 
-**pdfvac** è uno script Python da riga di comando per **OCR, pulizia e compressione di PDF** su Linux.
+**pdfvac** is a command-line Python script for **OCR, cleanup and compression of PDFs** on Linux.
 
-Ha due modalità:
+It has two modes:
 
-| Modalità | Per cosa | Output |
+| Mode | What for | Output |
 |---|---|---|
-| **OCR** (default) | PDF scansionati: raddrizza, pulisce, riconosce il testo e ottimizza lo spazio | `nome_ocr.pdf` |
-| **`--solo-compressione`** | PDF che hanno già il testo (es. generati da un programma): niente OCR, riscrive il PDF e, a richiesta, unisce e riduce i font | `nome_compresso.pdf` |
+| **OCR** (default) | Scanned PDFs: deskews, cleans, recognizes the text and optimizes the size | `name_ocr.pdf` |
+| **`--compress-only`** | PDFs that already have text (e.g. made by a program): no OCR, rewrites the PDF and, on request, merges and shrinks the fonts | `name_compressed.pdf` |
 
-L'OCR si appoggia a [OCRmyPDF](https://github.com/ocrmypdf/OCRmyPDF) e [Tesseract](https://github.com/tesseract-ocr/tesseract); la compressione a [Ghostscript](https://ghostscript.com/), [pikepdf](https://github.com/pikepdf/pikepdf) e [fontTools](https://github.com/fonttools/fonttools).
+OCR relies on [OCRmyPDF](https://github.com/ocrmypdf/OCRmyPDF) and [Tesseract](https://github.com/tesseract-ocr/tesseract); compression on [Ghostscript](https://ghostscript.com/), [pikepdf](https://github.com/pikepdf/pikepdf) and [fontTools](https://github.com/fonttools/fonttools).
 
-> **Cosa non fa:** produce testo ricercabile e selezionabile *sotto* l'immagine della pagina. Non è un editor di PDF e non ricostruisce layout e font come la funzione "Modifica PDF" di Acrobat Pro.
+> **What it does not do:** it produces searchable, selectable text *under* the page image. To edit a PDF, or to turn a scan into real, editable text, use [pdfedit](#pdfedit-the-editor), in this same repository.
 
-## Funzioni
+## Features
 
-- OCR con Tesseract (default `ita+eng`), correzione automatica di inclinazione e orientamento
-- Pulizia della scansione con `unpaper` (`--clean`) e rimozione dello sfondo (`--remove-background`)
-- Compressione JBIG2 (senza perdite) delle scansioni e ottimizzazione aggressiva delle immagini con `--max-compress`
-- Elaborazione di un singolo file o di un'intera cartella
-- Compressione di PDF già testuali con Ghostscript, tenendo il risultato **solo se più piccolo**
-- `--dedup-font`: unisce i font incorporati identici (senza perdite)
-- `--font-aggressivo`: riduce i font TrueType, con verifica automatica del risultato
+- OCR with Tesseract (default `ita+eng`), automatic correction of skew and orientation
+- Scan cleanup with `unpaper` (`--clean`) and background removal (`--remove-background`)
+- JBIG2 (lossless) compression of scans, and aggressive image optimization with `--max-compress`
+- Processes a single file or a whole folder
+- Compression of PDFs that already have text with Ghostscript, keeping the result **only if smaller**
+- `--dedup-font`: merges identical embedded fonts (lossless)
+- `--shrink-fonts`: shrinks TrueType fonts, with automatic verification of the result
 
-## Requisiti
+## Requirements
 
-- Linux, Python 3.10 o superiore
-- Programmi di sistema: `tesseract` (con i dati delle lingue), `ghostscript`, `unpaper`, `pngquant`, `poppler`
-- Opzionale: `jbig2enc` per la compressione JBIG2 delle scansioni (senza, i file risultano più grandi)
+- Linux, Python 3.10 or later
+- System programs: `tesseract` (with its language data), `ghostscript`, `unpaper`, `pngquant`, `poppler`
+- Optional: `jbig2enc` for JBIG2 compression of scans (files are larger without it)
 
-Cosa serve per ogni modalità:
+What each mode needs:
 
-| Modalità | Requisiti |
+| Mode | Requirements |
 |---|---|
-| OCR | `ocrmypdf`, `tesseract` (+ `unpaper` per `--clean`) |
-| `--solo-compressione` | `ghostscript` |
+| OCR | `ocrmypdf`, `tesseract` (+ `unpaper` for `--clean`, `ghostscript` for `--gs` and `--pdfa`, and always with `ocrmypdf` 16) |
+| `--compress-only` | `ghostscript` |
 | `--dedup-font` | + `pikepdf` |
-| `--font-aggressivo` | + `pikepdf`, `fonttools`, `pillow`, `poppler` (per la verifica) |
+| `--shrink-fonts` | + `pikepdf`, `fonttools`, `pillow`, `poppler` (for the verification) |
 
-## Installazione
+## Installation
 
 ### Manjaro / Arch
 
 ```bash
 sudo pacman -S tesseract tesseract-data-ita tesseract-data-eng unpaper ghostscript pngquant poppler
-yay -S jbig2enc        # opzionale (AUR)
+yay -S jbig2enc        # optional (AUR)
 
 python -m venv ~/venvs/pdfocr
 source ~/venvs/pdfocr/bin/activate
 pip install ocrmypdf fonttools pillow
 ```
 
-`pikepdf` viene installato insieme a `ocrmypdf`.
+`pikepdf` is installed along with `ocrmypdf`.
 
 ### Debian / Ubuntu
 
 ```bash
 sudo apt install tesseract-ocr tesseract-ocr-ita tesseract-ocr-eng unpaper ghostscript pngquant poppler-utils
-sudo apt install jbig2     # opzionale
+sudo apt install jbig2     # optional
 
 python3 -m venv ~/venvs/pdfocr
 source ~/venvs/pdfocr/bin/activate
 pip install ocrmypdf fonttools pillow
 ```
 
-### Con pipx
+### With pipx
 
 ```bash
 pipx install ocrmypdf
@@ -72,116 +72,139 @@ pipx inject ocrmypdf fonttools pillow
 ~/.local/share/pipx/venvs/ocrmypdf/bin/python pdfvac.py scan.pdf
 ```
 
-Lo script va lanciato con il Python dell'ambiente pipx, altrimenti non trova `ocrmypdf`.
+Run the script with the Python of the pipx environment, otherwise it can't find `ocrmypdf`.
 
-## Uso
+## Usage
 
-### OCR su scansioni
+### OCR on scans
 
 ```bash
 python pdfvac.py scan.pdf                         # -> scan_ocr.pdf
-python pdfvac.py scan.pdf -o out.pdf -l ita+eng   # nome dell'output e lingue
-python pdfvac.py scan.pdf --clean                 # + pulizia con unpaper
-python pdfvac.py scan.pdf --clean --remove-background   # scansioni a colori
-python pdfvac.py scan.pdf --max-compress          # compressione aggressiva delle immagini
-python pdfvac.py scan.pdf --gs                    # + passata Ghostscript
-python pdfvac.py scan.pdf --pdfa                  # output PDF/A
-python pdfvac.py scan.pdf --redo-ocr              # PDF con testo: rifa solo l'OCR
-python pdfvac.py scan.pdf --force-ocr             # rasterizza tutto e rifa l'OCR
-python pdfvac.py cartella/ -d output/ --clean     # tutti i PDF di una cartella
+python pdfvac.py scan.pdf -o out.pdf -l ita+eng   # output name and languages
+python pdfvac.py scan.pdf --clean                 # + cleanup with unpaper
+python pdfvac.py scan.pdf --clean --remove-background   # colour scans
+python pdfvac.py scan.pdf --max-compress          # aggressive image compression
+python pdfvac.py scan.pdf --gs                    # + Ghostscript pass
+python pdfvac.py scan.pdf --pdfa                  # PDF/A output
+python pdfvac.py scan.pdf --redo-ocr              # PDF with text: redo only the OCR
+python pdfvac.py scan.pdf --force-ocr             # rasterize everything and redo the OCR
+python pdfvac.py folder/ -d output/ --clean       # every PDF in a folder
 ```
 
-### PDF già testuali (senza OCR)
+### PDFs that already have text (no OCR)
 
 ```bash
-python pdfvac.py scan.pdf --solo-compressione                  # -> scan_compresso.pdf
-python pdfvac.py scan.pdf --solo-compressione --preset printer # qualità delle immagini
-python pdfvac.py scan.pdf --dedup-font                         # + unisce i font identici
-python pdfvac.py scan.pdf --font-aggressivo                    # + riduce i font
+python pdfvac.py scan.pdf --compress-only                  # -> scan_compressed.pdf
+python pdfvac.py scan.pdf --compress-only --preset printer # image quality
+python pdfvac.py scan.pdf --dedup-font                     # + merges identical fonts
+python pdfvac.py scan.pdf --shrink-fonts                   # + shrinks the fonts
 ```
 
-`--dedup-font` e `--font-aggressivo` attivano da soli `--solo-compressione`; `--font-aggressivo` include `--dedup-font`.
+`--dedup-font` and `--shrink-fonts` turn on `--compress-only` by themselves; `--shrink-fonts` includes `--dedup-font`.
 
-## Opzioni
+## Options
 
-| Opzione | Descrizione |
+| Option | Description |
 |---|---|
-| `-o, --output` | File di output (solo con un file singolo) |
-| `-d, --outdir` | Cartella di output (default: accanto all'originale) |
-| `-l, --lang` | Lingue Tesseract (default `ita+eng`) |
-| `-j, --jobs` | Processi paralleli (default: automatico) |
-| `--clean` | Pulizia con `unpaper` (rumore, bordi neri) |
-| `--remove-background` | Sbianca lo sfondo (scansioni a colori) |
-| `--no-deskew` | Non raddrizzare le pagine |
-| `--no-rotate` | Non correggere l'orientamento |
-| `--max-compress` | Compressione aggressiva delle immagini (`optimize 3` di ocrmypdf, con perdita di qualità). Il JBIG2 lossy è stato rimosso da ocrmypdf |
-| `--gs` | Passata extra Ghostscript dopo l'OCR |
-| `--pdfa` | Output PDF/A |
-| `--force-ocr` / `--redo-ocr` | Rifare l'OCR su PDF che hanno già del testo (si escludono a vicenda) |
-| `--solo-compressione` | Nessun OCR: solo Ghostscript |
-| `--preset` | Qualità delle immagini con `--solo-compressione`: `screen`, `ebook` (default), `printer`, `prepress` |
-| `--dedup-font` | Unisce i font incorporati identici |
-| `--font-aggressivo` | Riduce i font TrueType (include `--dedup-font`) |
+| `-o, --output` | Output file (single input file only) |
+| `-d, --outdir` | Output folder (default: next to the original) |
+| `-l, --lang` | Tesseract languages (default `ita+eng`) |
+| `-j, --jobs` | Parallel processes (default: automatic) |
+| `--clean` | Cleanup with `unpaper` (noise, black borders) |
+| `--remove-background` | Whitens the background (colour scans). Several `ocrmypdf` releases don't support it: the script then reports an error |
+| `--no-deskew` | Don't straighten the pages |
+| `--no-rotate` | Don't correct the orientation |
+| `--max-compress` | Aggressive image compression (ocrmypdf's `optimize 3`, loses quality). Lossy JBIG2 was removed from ocrmypdf |
+| `--gs` | Extra Ghostscript pass after the OCR |
+| `--pdfa` | PDF/A output |
+| `--force-ocr` / `--redo-ocr` | Redo the OCR on PDFs that already have text (mutually exclusive) |
+| `--compress-only` | No OCR: only Ghostscript |
+| `--preset` | Image quality with `--compress-only`: `screen`, `ebook` (default), `printer`, `prepress` |
+| `--dedup-font` | Merges identical embedded fonts |
+| `--shrink-fonts` | Shrinks TrueType fonts (includes `--dedup-font`) |
 
-Con una cartella in ingresso, i file `*_ocr.pdf` e `*_compresso.pdf` già prodotti vengono saltati.
+The former names `--solo-compressione` and `--font-aggressivo` still work.
 
-## Come funziona `--font-aggressivo`
+With a folder as input, the `*_ocr.pdf` and `*_compressed.pdf` files of earlier runs are skipped (as are `*_compresso.pdf`, from older versions). If two names differ only in the case of the extension, such as `a.pdf` and `a.PDF`, only the first is processed and the other is reported.
 
-Molti PDF generati da programmi incorporano gli stessi font più volte (per esempio una copia per pagina), e ogni copia contiene hinting, tabelle di sostituzione dei glifi e altri dati inutili per la sola visualizzazione.
+## How `--shrink-fonts` works
 
-Lo script:
+Many PDFs made by programs embed the same fonts several times (for example, one copy per page), and every copy contains hinting, glyph substitution tables and other data that are useless for viewing.
 
-1. unisce i font identici;
-2. nei font TrueType *semplici* toglie hinting e tabelle superflue e tiene solo i glifi usati, mantenendo le tabelle `cmap` da cui dipende il collegamento codice-glifo.
+The script:
 
-I font CID (Identity-H) non vengono toccati.
+1. merges identical fonts;
+2. strips hinting and superfluous tables from *simple* TrueType fonts and keeps only the glyphs in use, along with the `cmap` tables that link codes to glyphs.
 
-Il file ridotto sostituisce quello precedente solo se è più piccolo **e** supera una verifica:
+CID fonts (Identity-H) are left alone, and so are font files they share with simple fonts.
 
-- il testo estratto è identico;
-- poppler non segnala errori nel rendering;
-- l'inchiostro è simile in ciascun riquadro di una griglia 24×24 sulla pagina, così un testo sparito in una zona (per esempio le intestazioni) viene intercettato.
+The shrunk file replaces the previous one only if it is smaller **and** passes a verification:
 
-Se la verifica fallisce, si ripiega sulla sola deduplicazione.
+- the extracted text is identical;
+- poppler reports no rendering errors;
+- the ink is similar in every tile of a 24×24 grid over the page, so text missing from one spot (for example the headings) is caught.
 
-### Esempio indicativo
+If the verification fails, or can't run because `poppler` or `pillow` is missing, the script falls back to deduplication only.
 
-PDF di 2 pagine, generato da iTextSharp con font Calibri incorporati:
+### Indicative example
 
-| Passaggio | Dimensione |
+A 2-page PDF made by iTextSharp with embedded Calibri fonts:
+
+| Step | Size |
 |---|---|
-| Originale | 253 KB |
-| Ghostscript (`--solo-compressione`) | 91 KB |
+| Original | 253 KB |
+| Ghostscript (`--compress-only`) | 91 KB |
 | + `--dedup-font` | 62 KB |
-| + `--font-aggressivo` | 39 KB |
+| + `--shrink-fonts` | 39 KB |
 
-I risultati dipendono molto dal file: se i font pesano poco, il guadagno sarà minore.
+Results depend heavily on the file: if the fonts take up little space, the gain is smaller.
 
-## Limiti
+## Limitations
 
-- Con `--font-aggressivo` il testo non è più modificabile con i font incorporati: va bene per leggere e stampare. Controlla comunque a occhio il PDF finale.
-- La verifica automatica riduce il rischio di errori ma non lo azzera.
-- Il comando di `--solo-compressione` non crea alcun file se il risultato non è più piccolo dell'originale.
-- Sviluppato e provato su Linux; Windows e macOS non sono stati testati.
+- With `--shrink-fonts` the text can no longer be edited with the embedded fonts: it is fine for reading and printing. Look over the final PDF anyway.
+- The automatic verification reduces the risk of errors but does not eliminate it.
+- `--compress-only` creates no file if the result is not smaller than the original.
+- Developed and tested on Linux; Windows and macOS have not been tested.
 
-## Risoluzione dei problemi
+## Troubleshooting
 
-| Messaggio | Causa e rimedio |
+| Message | Cause and remedy |
 |---|---|
-| `Manca ocrmypdf` | Installa `ocrmypdf` nell'ambiente che usi per lanciare lo script (con pipx, usa il suo Python) |
-| `Manca Ghostscript` | Installa `ghostscript` dal gestore di pacchetti |
-| `jbig2enc non trovato` | Solo un avviso: funziona, ma le scansioni risultano più grandi |
-| `Testo gia' presente` | Il PDF ha già un livello di testo: usa `--redo-ocr` o `--force-ocr` |
-| `Riduzione font scartata` | La verifica ha bocciato `--font-aggressivo`: il file è stato lasciato con la sola deduplicazione |
+| `ocrmypdf is missing` | Install `ocrmypdf` in the environment you run the script with (with pipx, use its Python) |
+| `Ghostscript is missing` | Install `ghostscript` from your package manager |
+| `jbig2enc not found` | Only a warning: it works, but scans come out larger |
+| `pages already have text and are left as they are` | Only pages without text are recognized: use `--redo-ocr` or `--force-ocr` to process the others too |
+| `ignoring --…` | Those options have no effect in the chosen mode, or together with the others |
+| `Not supported by the installed ocrmypdf` | Your `ocrmypdf` release lacks `--remove-background`: leave the option out |
+| `Font shrinking discarded` | `--shrink-fonts` failed the verification, or `poppler` or `pillow` is missing: the file was only deduplicated |
 
-## Note sulla privacy
+## pdfedit, the editor
 
-Lo script elabora i file in locale e non invia nulla in rete. Se apri una issue, non allegare PDF con dati personali: usa un documento di prova.
+The repository also contains **pdfedit**, a PDF editor with a graphical interface. It edits text and images, organizes pages, retouches parts of a page, and turns scans into PDFs with real, editable text (ClearScan). It also runs `pdfvac.py` from its Tools menu.
 
-## Licenza
+```bash
+./pdfedit.sh file.pdf             # open the editor (installs the Python packages on first use)
+./pdfedit.sh clearscan scan.pdf   # -> scan_editable.pdf
+./pdfedit.sh install              # add it to the application menu
+```
 
-GNU General Public License v3.0. Le dipendenze hanno le proprie licenze: verificale prima di ridistribuire.
+See [docs/pdfedit.md](docs/pdfedit.md) for the details.
 
-## Contribuire
+## Privacy
 
-Segnalazioni e pull request sono benvenute. Per un bug, indica il comando usato, la versione di Python e di `ocrmypdf`, e il messaggio di errore completo.
+The script processes files locally and sends nothing over the network. If you open an issue, don't attach PDFs with personal data: use a test document.
+
+## License
+
+GNU General Public License v3.0. The dependencies have their own licenses: check them before redistributing.
+
+## Contributing
+
+Bug reports and pull requests are welcome. For a bug, give the command you used, the versions of Python and `ocrmypdf`, and the complete error message.
+
+To run the tests:
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```

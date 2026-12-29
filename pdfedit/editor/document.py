@@ -514,7 +514,7 @@ class EditableDocument:
     def replace_block(self, block: TextBlock, paras: list[Para], frame: Frame | None = None) -> None:
         """Rewrites a paragraph block; empty text deletes it."""
         frame = frame or block.frame
-        with self._op("edit text", block.page):
+        with self._op(block.page):
             page = self.doc[block.page]
             before = page_glyphs(page)
             if not _erase_lines(page, block) and erased_others(before, page_glyphs(page), _own_glyphs(page, block)):
@@ -525,7 +525,7 @@ class EditableDocument:
     def add_text(self, pno: int, paras: list[Para], frame: Frame) -> None:
         if not any(p.text.strip() for p in paras):
             return
-        with self._op("add text", pno):
+        with self._op(pno):
             typeset(self.doc, self.doc[pno], paras, frame, self.catalog)
 
     def add_image(self, pno: int, path: str | Path, center: pymupdf.Point) -> None:
@@ -541,15 +541,15 @@ class EditableDocument:
         y = min(max(center.y - h / 2, area.y0), area.y1 - h)
         # insert_image goes through transformation_matrix, which is off on rotated, cropped pages
         rect = pymupdf.Rect(x, y, x + w, y + h) * ~pdf_to_view(page, 0) * page.transformation_matrix
-        with self._op("add image", pno):
+        with self._op(pno):
             page.insert_image(rect, stream=data, rotate=page.rotation, keep_proportion=False)
 
     def move_image(self, img: ImageRef, rect: pymupdf.Rect) -> None:
-        with self._op("move image", img.page):
+        with self._op(img.page):
             _patch_do(self.doc, img, rect)
 
     def delete_image(self, img: ImageRef) -> None:
-        with self._op("delete image", img.page):
+        with self._op(img.page):
             _patch_do(self.doc, img, None)
 
     # --- retouching: regions are on the page as displayed
@@ -559,24 +559,24 @@ class EditableDocument:
 
     def erase_region(self, pno: int, region: Region) -> bool:
         """False, here and below, when the region is empty."""
-        with self._op("erase", pno) as op:
+        with self._op(pno) as op:
             op.done = erase(self.doc[pno], region)
         return op.done
 
     def lift_region(self, pno: int, region: Region) -> Fragment | None:
-        with self._op("copy", pno) as op:
+        with self._op(pno) as op:
             fragment = lift(self.doc[pno], region)
             op.done = False
         return fragment
 
     def cut_region(self, pno: int, region: Region) -> Fragment | None:
-        with self._op("cut", pno) as op:
+        with self._op(pno) as op:
             fragment = lift(self.doc[pno], region, remove=True)
             op.done = fragment is not None
         return fragment
 
     def move_region(self, pno: int, region: Region, dx: float, dy: float) -> bool:
-        with self._op("move", pno) as op:
+        with self._op(pno) as op:
             fragment = lift(self.doc[pno], region, remove=True)
             op.done = fragment is not None
             if fragment:
@@ -584,7 +584,7 @@ class EditableDocument:
         return op.done
 
     def place_fragment(self, pno: int, fragment: Fragment, dx: float, dy: float) -> None:
-        with self._op("paste", pno):
+        with self._op(pno):
             place(self.doc[pno], fragment, dx, dy)
 
     def arrange(self, pages: list[PageRef], sources: list[pymupdf.Document]) -> None:
@@ -595,9 +595,8 @@ class EditableDocument:
         except BaseException:
             self._reopen(before)
             raise
-        self._undo.append(_Step("arrange pages", ALL_PAGES, before, None))
+        self._undo.append(_Step(ALL_PAGES, before, None))
         self._redo.clear()
-        self.modified = True
         self.invalidate()
         self._load_fonts()
         self.clipboard = None
@@ -609,7 +608,7 @@ class EditableDocument:
         self._load_fonts()
 
     @contextlib.contextmanager
-    def _op(self, name: str, pno: int):
+    def _op(self, pno: int):
         op = _Op()
         before = _snapshot(self.doc, pno)
         try:
@@ -621,9 +620,8 @@ class EditableDocument:
         if not op.done:
             _restore(self.doc, before)
             return
-        self._undo.append(_Step(name, pno, before, _snapshot(self.doc, pno)))
+        self._undo.append(_Step(pno, before, _snapshot(self.doc, pno)))
         self._redo.clear()
-        self.modified = True
         self.invalidate(pno)
 
     def invalidate(self, pno: int | None = None) -> None:
@@ -635,6 +633,17 @@ class EditableDocument:
             self._images.pop(pno, None)
 
     # --- history -------------------------------------------------------------------------
+
+    @property
+    def modified(self) -> bool:
+        return self._saved is not self._last_step()
+
+    @modified.setter
+    def modified(self, value: bool) -> None:
+        self._saved = _NEVER if value else self._last_step()
+
+    def _last_step(self) -> _Step | None:
+        return self._undo[-1] if self._undo else None
 
     def can_undo(self) -> bool:
         return bool(self._undo)
@@ -654,7 +663,6 @@ class EditableDocument:
             _restore(self.doc, step.before)
             self.invalidate(step.page)
         self._redo.append(step)
-        self.modified = True
         return step.page
 
     def redo(self) -> int | None:
@@ -668,7 +676,6 @@ class EditableDocument:
             _restore(self.doc, step.after)
             self.invalidate(step.page)
         self._undo.append(step)
-        self.modified = True
         return step.page
 
     # --- saving --------------------------------------------------------------------------
@@ -691,12 +698,12 @@ class _Op:
 
 @dataclass
 class _Step:
-    name: str
     page: int
     before: dict | bytes  # page objects, or the whole document for ALL_PAGES
     after: dict | bytes | None
 
 
+_NEVER = object()  # a saved state that no undo leads back to
 _REF = re.compile(r"(\d+) 0 R")
 
 

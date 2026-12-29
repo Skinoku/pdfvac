@@ -20,6 +20,7 @@ import pymupdf
 from . import glyphs, imaging, layout, match, ocr, recreate, regions
 from .areas import PageAreas, convert as convert_rect, pdf_to_view, text_centre, visible_box
 from .fonts import FontCatalog, advance
+from .language import main_language
 from .model import Line, PageLayout, Paragraph, Rule, Word
 from .writer import PdfBuilder
 
@@ -29,7 +30,7 @@ LIGHT, DARK = 0.15, 0.85  # scanned ink taken as white and as solid: gives it th
 
 @dataclass
 class Options:
-    lang: str = "eng"
+    lang: str = "ita+eng"
     background: str = "auto"  # auto | keep | none
     handwriting: str = "image"  # image: words no font matches stay as scanned | text: all become text
     suspect_conf: float = 40.0
@@ -389,7 +390,7 @@ def _stencils(rec: _Recognized, dark: np.ndarray, text_mask: np.ndarray, kept: n
     _, labels, _, centroids = cv2.connectedComponentsWithStats(rec.ink.astype(np.uint8), connectivity=8)
     layers: list[tuple[tuple, np.ndarray]] = []
     for _, w in words:
-        x0, y0, x1, y1 = box = _union(w.box, w.ink)
+        x0, y0, x1, y1 = _union(w.box, w.ink)
         found = np.unique(labels[y0:y1, x0:x1])
         c = centroids[found]
         # whole letters only: a neighbour's descender stays with its own word
@@ -608,33 +609,35 @@ def _convert(src: Path, dst: Path, opts: Options, catalog: FontCatalog, pages: l
              cancelled: Callable[[], bool] | None) -> dict:
     doc = pymupdf.open(src)
     pages = pages if pages is not None else list(range(len(doc)))
+    todo = list(dict.fromkeys(pages))  # a page asked for twice is converted once
     results: dict[int, tuple] = {}
     partial: dict[int, PageAreas] = {}
     if areas is not None:
-        for p in pages:
+        for p in todo:
             states = areas[p].states(visible_box(doc[p]))
             if states == {False} and rest == "keep":
                 results[p] = p, None, 0, 0, 0
             elif False in states:
                 partial[p] = areas[p]
-    tasks = [(str(src), p, opts, True, partial.get(p), rest) for p in pages if p not in results]
+    tasks = [(str(src), p, opts, True, partial.get(p), rest) for p in todo if p not in results]
     jobs = opts.jobs or _default_jobs(len(tasks))
     if progress and results:
-        progress(len(results), len(pages))
+        progress(len(results), len(todo))
     # what can be cancelled has to run in processes that can be stopped
     found = map(_work, [(*t[:3], False, *t[4:]) for t in tasks]) if jobs == 1 and cancelled is None \
         else _parallel(tasks, jobs, cancelled or (lambda: False))
     for r in found:
         results[r[0]] = r
         if progress:
-            progress(len(results), len(pages))
+            progress(len(results), len(todo))
 
     def check() -> None:
         if cancelled and cancelled():
             raise Cancelled
 
     recreated = recreate.recreate([r[1] for _, r in sorted(results.items()) if r[1] is not None], check)
-    builder = PdfBuilder(catalog, opts.lang)
+    texts = (_text(doc[p], results[p][1], partial.get(p)) for p in todo)
+    builder = PdfBuilder(catalog, main_language(opts.lang, texts))
     stats = {"converted": 0, "copied": 0, "recreated": len(recreated)}
     for pno in pages:
         check()
@@ -651,6 +654,16 @@ def _convert(src: Path, dst: Path, opts: Options, catalog: FontCatalog, pages: l
     builder.carry_over(doc, pages, [results[p][2] for p in pages])
     builder.save(str(dst), check)
     return stats
+
+
+def _text(page: pymupdf.Page, layout: PageLayout | None, areas: PageAreas | None) -> str:
+    """What the page will say: the converted words, and those of the source that stay."""
+    if layout is None:
+        return page.get_text()
+    words = [w.text for p in layout.paragraphs for ln in p.lines for w in ln.words]
+    if layout.original is not None:
+        words += [w[4] for w in page.get_text("words") if not areas.included(*text_centre(w[:4], page))]
+    return " ".join(words)
 
 
 def _image_to_pdf(path: Path) -> Path:
