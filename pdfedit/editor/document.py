@@ -169,8 +169,42 @@ def _rows(lines: list[dict]) -> list[dict] | None:
 
 def _size(span: dict) -> float:
     """The font size: MuPDF reports sqrt(|det|) of the text matrix, which Tz shrinks or grows."""
-    em = span["ascender"] - span["descender"]
-    return (span["bbox"][3] - span["bbox"][1]) / em if em > 0 else span["size"]
+    em = _em(span)
+    return span.get("height", span["bbox"][3] - span["bbox"][1]) / em if em > 0 else span["size"]
+
+
+def _em(span: dict) -> float:
+    return span["ascender"] - span["descender"]
+
+
+def _spans(blocks: list[dict]):
+    """Yields (span, whether its line is horizontal)."""
+    for b in blocks:
+        if b["type"] == 2:
+            yield from _spans(b["blocks"])
+        for ln in b.get("lines", ()):
+            for s in ln["spans"]:
+                yield s, abs(ln["dir"][0]) > abs(ln["dir"][1])
+
+
+def _true_heights(tp: pymupdf.TextPage, content: list[dict]) -> None:
+    """PyMuPDF stretches the boxes of fonts less than 1 em tall to a full em: notes the real height of their spans."""
+    short = [s for s, _ in _spans(content) if _em(s) < 1]
+    if not short:
+        return
+    before = pymupdf.TOOLS.unset_quad_corrections()
+    pymupdf.TOOLS.unset_quad_corrections(True)
+    try:
+        raw = tp.extractRAWDICT()["blocks"]
+    finally:
+        pymupdf.TOOLS.unset_quad_corrections(before)
+    heights = {}
+    for s, horizontal in _spans(raw):
+        x0, y0, x1, y1 = s["bbox"]
+        heights[s["font"], s["chars"][0]["origin"]] = y1 - y0 if horizontal else x1 - x0
+    for s in short:
+        if h := heights.get((s["font"], s["chars"][0]["origin"])):
+            s["height"] = h
 
 
 def _stretch(spans: list[dict], styled: list[Span]) -> float:
@@ -448,7 +482,9 @@ class EditableDocument:
     def _extract(self, pno: int) -> list[TextBlock]:
         flags = pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_MEDIABOX_CLIP | pymupdf.TEXT_COLLECT_STRUCTURE
         page = self.doc[pno]
-        content = page.get_text("rawdict", flags=flags)["blocks"]
+        tp = page.get_textpage(flags=flags)
+        content = tp.extractRAWDICT()["blocks"]
+        _true_heights(tp, content)
         out = self._text_blocks(pno, content)
         if page.rotation:
             shown = self._text_blocks(pno, _turned(content, upright_transform(page)))

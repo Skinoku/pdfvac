@@ -1,9 +1,14 @@
+import io
+
 import pymupdf
 import pytest
+from fontTools.ttLib import TTFont
 from PIL import Image
 
 from pdfedit.editor.document import EditableDocument
-from pdfedit.editor.typeset import BREAK, Frame, Para, Span, flatten
+from pdfedit.editor.typeset import BREAK, Frame, Para, Span, flatten, typeset
+from pdfedit.fonts import FontCatalog
+from pdfedit.recreate import GlyphSet, build, load_face
 
 from .conftest import needs_families
 from .synth import installed, make_born_digital, make_mixed
@@ -210,6 +215,30 @@ def test_horizontal_scale_and_word_spacing_read_back(mixed):
     assert span.size == pytest.approx(12, abs=0.05)  # MuPDF alone reports 12 * sqrt(0.9)
     assert span.stretch == pytest.approx(0.9, abs=0.005)
     assert span.word_spacing == pytest.approx(3, abs=0.1)
+
+
+@pytest.mark.parametrize("rotation", [0, 90])
+@pytest.mark.parametrize("stretch", [1.0, 0.9])
+def test_edits_keep_the_size_of_a_font_less_than_an_em_tall(stretch, rotation):
+    catalog = FontCatalog.installed()
+    font = TTFont(io.BytesIO(build(GlyphSet({}, []), catalog.faces[0], "ScanFont TEST")))
+    font["hhea"].ascent = font["OS/2"].sTypoAscender = 700
+    font["hhea"].descent = font["OS/2"].sTypoDescender = -200
+    buf = io.BytesIO()
+    font.save(buf)
+    face = load_face(buf.getvalue())
+    src = pymupdf.open()
+    page = src.new_page()
+    page.set_rotation(rotation)
+    typeset(src, page, [Para([Span("Hello wonderful world", face, 11, stretch=stretch)])],
+            Frame(x0=72, width=400, first_baseline=100, upright=bool(rotation)), catalog.with_faces([face]))
+    doc = EditableDocument(src.tobytes())
+    for text in ("Hello marvellous world", "Hello great big world", "Hello small world"):
+        block = doc.blocks(0)[0]
+        span = block.paras[0].spans[0]
+        assert (span.size, span.stretch) == (pytest.approx(11, abs=0.02), pytest.approx(stretch, abs=0.011))
+        doc.replace_block(block, [Para([Span(text, span.face, span.size, stretch=span.stretch)])])
+    assert doc.blocks(0)[0].paras[0].spans[0].size == pytest.approx(11, abs=0.02)
 
 
 def test_flatten_released_breaks():
