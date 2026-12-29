@@ -263,17 +263,15 @@ def test_undo_and_zoom_buttons_show_only_their_icon(win):
         assert button.toolTip()  # still says what it does
 
 
-def test_clearscan_button_offers_handwriting_choice(win):
-    from PySide6.QtWidgets import QToolButton
-    button = next(b for b in win.findChildren(QToolButton) if b.defaultAction() is win.a_clearscan)
-    assert button.menu() is win.handwriting_menu
-    assert button.popupMode() == QToolButton.ToolButtonPopupMode.MenuButtonPopup
-    assert sum(a.isChecked() for a in win.handwriting_actions.values()) == 1
+def test_clearscan_button_is_plain(win):
+    from PySide6.QtWidgets import QToolBar
+    button = win.findChild(QToolBar, "main").widgetForAction(win.a_clearscan)
+    assert button.text() == "ClearScan" and button.menu() is None
 
 
 def _run_clearscan(win, app, monkeypatch, convert):
     monkeypatch.setattr(clearscan, "convert", convert)
-    win._lang, win._rest = "eng", "keep"
+    win._lang, win._rest, win._handwriting = "eng", "keep", "image"
     win._run_clearscan()
     deadline = time.monotonic() + 20
     while win._job and time.monotonic() < deadline:

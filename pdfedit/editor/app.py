@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QIcon, QKeySequence, QTextCharFormat
 from PySide6.QtWidgets import (QApplication, QColorDialog, QDoubleSpinBox, QFileDialog, QFontComboBox, QLabel,
-                               QMainWindow, QMenu, QMessageBox, QProgressDialog, QToolBar, QToolButton)
+                               QMainWindow, QMessageBox, QProgressDialog, QToolBar)
 
 from ..areas import PageAreas, visible_box
 from .areas import ClearScanDialog
@@ -99,17 +99,6 @@ class MainWindow(QMainWindow):
         self.a_ocr = self._action("classic_ocr", lambda: self.run_tool(OcrDialog))
         self.a_optimize = self._action("optimize", lambda: self.run_tool(OptimizeDialog))
         self.a_organize = self._action("organize", self.organize, "Ctrl+Shift+O")
-        self.handwriting_menu = QMenu(tr("handwriting"), self)
-        group = QActionGroup(self)
-        self.handwriting_actions = {}
-        current = self.settings.value("handwriting", "image")
-        for mode in ("image", "text"):
-            a = self.handwriting_menu.addAction(tr(f"handwriting_{mode}"))
-            a.setCheckable(True)
-            a.setChecked(mode == current)
-            a.triggered.connect(lambda _=False, m=mode: self.settings.setValue("handwriting", m))
-            group.addAction(a)
-            self.handwriting_actions[mode] = a
         self.a_tool_edit = self._action("tool_edit", lambda: self.view.tool_requested("edit"), "E",
                                         "edit-select-text", True)
         self.a_tool_text = self._action("tool_add_text", lambda: self.view.tool_requested("add_text"), "T",
@@ -145,7 +134,6 @@ class MainWindow(QMainWindow):
         m.addActions([self.a_zoom_in, self.a_zoom_out, self.a_fit])
         m = self.menuBar().addMenu(tr("menu_tools"))
         m.addAction(self.a_clearscan)
-        m.addMenu(self.handwriting_menu)
         m.addSeparator()
         m.addActions([self.a_ocr, self.a_optimize])
         m.addSeparator()
@@ -183,9 +171,6 @@ class MainWindow(QMainWindow):
         main.addActions([self.a_zoom_out, self.a_zoom_in, self.a_fit])
         main.addSeparator()
         main.addAction(self.a_clearscan)
-        button = main.widgetForAction(self.a_clearscan)
-        button.setMenu(self.handwriting_menu)
-        button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.addToolBar(main)
         for action in (self.a_undo, self.a_redo, *self.tool_actions.values(), self.a_add_image, self.a_zoom_out,
                        self.a_zoom_in, self.a_fit):
@@ -528,6 +513,7 @@ class MainWindow(QMainWindow):
         if not dialog.exec():
             return
         self._lang, self._rest = dialog.lang.text().strip(), dialog.rest.value()
+        self._handwriting = dialog.handwriting.value()
         scope = dialog.scope.value()
         if scope == "whole":
             self._run_clearscan()
@@ -547,7 +533,7 @@ class MainWindow(QMainWindow):
         pages = self.view.areas.selection.pages
         states = [a.states(visible_box(self.doc.doc[pno])) for pno, a in enumerate(pages)]
         if not any(True in s for s in states):
-            QMessageBox.information(self, tr("clearscan").replace("&", ""), tr("areas_none"))
+            QMessageBox.information(self, tr("clearscan"), tr("areas_none"))
             return
         self._end_areas()
         self._run_clearscan(pages if any(False in s for s in states) else None)
@@ -562,8 +548,7 @@ class MainWindow(QMainWindow):
         self._progress.setWindowModality(Qt.WindowModality.WindowModal)
         self._progress.setMinimumDuration(0)
         self._progress.setAutoReset(False)  # the document is still to be written after the last page
-        handwriting = next(m for m, a in self.handwriting_actions.items() if a.isChecked())
-        self._job = _ClearScanJob(src, dst, self._lang, handwriting, areas, self._rest)
+        self._job = _ClearScanJob(src, dst, self._lang, self._handwriting, areas, self._rest)
         self._thread = QThread(self)
         self._job.moveToThread(self._thread)
         self._thread.started.connect(self._job.run)

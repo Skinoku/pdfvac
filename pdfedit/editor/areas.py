@@ -18,11 +18,15 @@ class ClearScanDialog(QDialog):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.settings = QSettings("pdfvac", "pdfedit")
-        self.setWindowTitle(tr("clearscan").replace("&", "").rstrip("…"))
+        self.setWindowTitle(tr("clearscan"))
         root = QVBoxLayout(self)
         root.addWidget(QLabel(tr("clearscan_langs")))
         self.lang = QLineEdit(self.settings.value("ocr_lang", "ita+eng"))
         root.addWidget(self.lang)
+        group = QGroupBox(tr("group_handwriting"))
+        root.addWidget(group)
+        self.handwriting = Choice(self, QVBoxLayout(group), "handwriting", ["image", "text"])
+        self.handwriting.select(self.settings.value("handwriting", "image"))
         group = QGroupBox(tr("group_scope"))
         root.addWidget(group)
         self.scope = Choice(self, QVBoxLayout(group), "scope", ["whole", "except", "only"])
@@ -47,6 +51,7 @@ class ClearScanDialog(QDialog):
 
     def accept(self) -> None:
         self.settings.setValue("ocr_lang", self.lang.text().strip())
+        self.settings.setValue("handwriting", self.handwriting.value())
         super().accept()
 
 

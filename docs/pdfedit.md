@@ -122,14 +122,13 @@ it from the file manager onto the window.
   dragged.
 - **Undo/Redo** works on whole operations: page snapshots, not the MuPDF journal.
   Inside an open text block it first undoes the typing.
-- **Make Scan Editable** (`Ctrl+Shift+R`) runs ClearScan on the open
+- **ClearScan** (`Ctrl+Shift+R`) makes a scan editable: it runs on the open
   document in the background and opens the result as an unsaved document. It can
   be cancelled at any time.
-  The arrow next to the toolbar button (or Tools ▸ Handwriting) chooses
-  whether handwriting is kept as image or converted to text. Words kept as
-  image are not part of the editable text, so editing the text around them
-  leaves them in place.
-  The dialog can limit it to parts of the document: *Everything except the
+  The dialog chooses whether ambiguous text, such as handwriting, is kept as
+  image or converted to text. Words kept as image are not part of the editable
+  text, so editing the text around them leaves them in place.
+  The dialog can also limit it to parts of the document: *Everything except the
   areas I draw* or *Only the areas I draw*. See [Areas](#areas).
 - **Classic OCR** and **Optimize PDF** (Tools menu) run `pdfvac.py` with the
   options chosen in a dialog, on the open document (unsaved edits included), a
