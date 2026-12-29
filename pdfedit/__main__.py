@@ -10,7 +10,13 @@ import pymupdf
 
 from .arrange import parse_pages
 from .clearscan import Options, convert
-from .ocr import OcrError
+
+
+def _jobs(value: str) -> int:
+    n = int(value)
+    if n < 0:
+        raise argparse.ArgumentTypeError("can't be negative")
+    return n
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -20,7 +26,7 @@ def main(argv: list[str] | None = None) -> int:
     cs.add_argument("input", type=Path)
     cs.add_argument("-o", "--output", type=Path)
     cs.add_argument("-l", "--lang", default="ita+eng", help="Tesseract languages (default: ita+eng)")
-    cs.add_argument("-j", "--jobs", type=int, help="parallel pages (default: all cores, fewer when memory is short)")
+    cs.add_argument("-j", "--jobs", type=_jobs, help="parallel pages (default: all cores, fewer when memory is short)")
     cs.add_argument("--pages", help="e.g. 1-3,7 (default: all)")
     cs.add_argument("--background", choices=["auto", "keep", "none"], default="auto",
                     help="auto: plain paper is dropped, textured/coloured paper kept as an image")
@@ -41,10 +47,17 @@ def main(argv: list[str] | None = None) -> int:
         p.error("output would overwrite the input")
     opts = Options(lang=args.lang, background=args.background, handwriting=args.handwriting,
                    deskew=not args.no_deskew, rotate=not args.no_rotate, force=args.force, jobs=args.jobs)
+    try:
+        with pymupdf.open(args.input) as doc:
+            locked, count = doc.needs_pass, len(doc)
+    except RuntimeError as e:  # missing or damaged
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    if locked:
+        print(f"error: {args.input} is password protected", file=sys.stderr)
+        return 1
     pages = None
     if args.pages:
-        with pymupdf.open(args.input) as doc:
-            count = len(doc)
         try:
             pages = parse_pages(args.pages, count)
         except ValueError:
@@ -55,8 +68,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\r{done}/{total} pages", end="", file=sys.stderr, flush=True)
 
     try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
         stats = convert(args.input, dst, opts, pages, progress)
-    except OcrError as e:
+    except (RuntimeError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     print(f"\n{dst}: {stats['converted']} pages converted, {stats['copied']} copied unchanged, "

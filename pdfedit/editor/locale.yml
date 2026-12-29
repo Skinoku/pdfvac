@@ -191,8 +191,8 @@ saved:
   en: "Saved {path}"
   it: "Salvato {path}"
 image_only_hint:
-  en: "This page has no editable text: use Tools ▸ ClearScan."
-  it: "Questa pagina non ha testo modificabile: usa Strumenti ▸ ClearScan."
+  en: "There is no editable text on the first pages: use Tools ▸ ClearScan."
+  it: "Nelle prime pagine non c'è testo modificabile: usa Strumenti ▸ ClearScan."
 classic_ocr:
   en: "Classic &OCR (Searchable Text)…"
   it: "&OCR classico (testo ricercabile)…"
@@ -400,6 +400,9 @@ export_pages:
 export_each:
   en: "Export Each Page to Its Own File…"
   it: "Esporta ogni pagina in un file separato…"
+export_open_file:
+  en: "“{name}” is open in the editor: choose another file."
+  it: "“{name}” è aperto nell'editor: scegli un altro file."
 export_exists:
   en: "“{name}” already exists. Add the pages at its end, or replace it?"
   it: "“{name}” esiste già. Aggiungere le pagine alla fine o sostituirlo?"

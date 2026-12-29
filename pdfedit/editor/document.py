@@ -597,7 +597,6 @@ class EditableDocument:
             raise
         self._undo.append(_Step("arrange pages", ALL_PAGES, before, None))
         self._redo.clear()
-        self.modified = True
         self.invalidate()
         self._load_fonts()
         self.clipboard = None
@@ -623,7 +622,6 @@ class EditableDocument:
             return
         self._undo.append(_Step(name, pno, before, _snapshot(self.doc, pno)))
         self._redo.clear()
-        self.modified = True
         self.invalidate(pno)
 
     def invalidate(self, pno: int | None = None) -> None:
@@ -635,6 +633,17 @@ class EditableDocument:
             self._images.pop(pno, None)
 
     # --- history -------------------------------------------------------------------------
+
+    @property
+    def modified(self) -> bool:
+        return self._saved is not self._last_step()
+
+    @modified.setter
+    def modified(self, value: bool) -> None:
+        self._saved = _NEVER if value else self._last_step()
+
+    def _last_step(self) -> _Step | None:
+        return self._undo[-1] if self._undo else None
 
     def can_undo(self) -> bool:
         return bool(self._undo)
@@ -654,7 +663,6 @@ class EditableDocument:
             _restore(self.doc, step.before)
             self.invalidate(step.page)
         self._redo.append(step)
-        self.modified = True
         return step.page
 
     def redo(self) -> int | None:
@@ -668,7 +676,6 @@ class EditableDocument:
             _restore(self.doc, step.after)
             self.invalidate(step.page)
         self._undo.append(step)
-        self.modified = True
         return step.page
 
     # --- saving --------------------------------------------------------------------------
@@ -697,6 +704,7 @@ class _Step:
     after: dict | bytes | None
 
 
+_NEVER = object()  # a saved state that no undo leads back to
 _REF = re.compile(r"(\d+) 0 R")
 
 

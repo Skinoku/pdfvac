@@ -18,11 +18,13 @@ from .writer import erase_text, own_resources, resources_dict
 _FILLS = {b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*"}
 _STROKES = {b"S", b"s", b"B", b"B*", b"b", b"b*"}
 _NUMBERED = re.compile(rb"/([^\s/<>\[\]()]+)\s*<<[^<>]*/MCID\s+\d+[^<>]*>>\s*BDC\b")
+_REF = re.compile(r"(\d+) \d+ R\b")
 _BLENDED = re.compile(r"/BM\b(?!\s*/(?:Normal|Compatible)\b)")
 _MULTIPLY = ("ExtGState", "RtMultiply")
 FAR = 20000.0  # pt; beyond any page
 GRID = 64  # cells a side, to tell how much of a form or inline image an area covers
 MAX_FORM_DEPTH = 6
+MAX_REFS = 12  # followed for one value: damaged files can loop
 
 Lookup = Callable[[str, str], "str | None"]
 
@@ -247,8 +249,21 @@ def _box(doc: pymupdf.Document, xref: int) -> pymupdf.Matrix:
 
 
 def _numbers(doc: pymupdf.Document, xref: int, key: str) -> list[float]:
-    kind, val = doc.xref_get_key(xref, key)
-    return [float(v) for v in val.strip("[]").split()] if kind == "array" else []
+    """The numbers under a key; none if there is something else. Any of them may be a reference."""
+    val = doc.xref_get_key(xref, key)[1]
+    for _ in range(MAX_REFS):
+        if not (ref := _REF.search(val)):
+            break
+        val = val[:ref.start()] + doc.xref_object(int(ref[1]), compressed=True) + val[ref.end():]
+    try:
+        return [float(v) for v in val.strip("[] ").split()]
+    except ValueError:
+        return []
+
+
+def _size(doc: pymupdf.Document, xref: int) -> tuple[int, int]:
+    (w,), (h,) = (_numbers(doc, xref, k) for k in ("Width", "Height"))
+    return int(w), int(h)
 
 
 def _form_matrix(doc: pymupdf.Document, xref: int) -> pymupdf.Matrix:
@@ -276,7 +291,7 @@ def _hits(page: pymupdf.Page, data: bytes, region: Region) -> Iterator[_Hit]:
         elif op == b"Do":
             xref, kind = _xobject(doc, lookup, data[start:end])
             if kind == "/Image":
-                w, h = (int(doc.xref_get_key(xref, k)[1]) for k in ("Width", "Height"))
+                w, h = _size(doc, xref)
                 mask = _coverage(region, walk.ctm, w, h)
                 if mask is not None:
                     hit = _Hit(op, start, end, walk.ctm, b"", bool(mask.all()), image=xref, mask=mask)
@@ -426,7 +441,7 @@ def _erase_image(doc: pymupdf.Document, xref: int, mask: np.ndarray) -> int | No
         kind, val = doc.xref_get_key(xref, key)
         if kind == "xref":
             alpha = _copy(doc, int(val.split()[0]))
-            size = tuple(int(doc.xref_get_key(alpha, k)[1]) for k in ("Width", "Height"))
+            size = _size(doc, alpha)
             part = cv2.resize(mask.astype(np.uint8), size, interpolation=cv2.INTER_NEAREST).astype(bool)
             done = erase_bilevel(doc, alpha, part) if key == "Mask" else \
                 erase_pixels(doc, alpha, part, lambda px, _: 0)

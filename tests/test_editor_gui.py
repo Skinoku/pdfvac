@@ -18,7 +18,7 @@ from pdfedit import clearscan  # noqa: E402
 from pdfedit.editor import app as editor_app  # noqa: E402
 from pdfedit.editor.app import MainWindow  # noqa: E402
 from pdfedit.editor.document import EditableDocument  # noqa: E402
-from pdfedit.editor.typeset import BREAK  # noqa: E402
+from pdfedit.editor.typeset import BREAK, Frame, Para, Span  # noqa: E402
 from pdfedit.editor.view import BlockOverlay, ImageOverlay  # noqa: E402
 
 from .synth import installed, make_born_digital, make_mixed  # noqa: E402
@@ -517,3 +517,16 @@ def test_a_move_that_cannot_be_done_can_be_undone(win, app, monkeypatch):
     win.undo()
     assert view.editor.pos() == view.editor.origin
     assert view.commit_edit() and view.editor is None
+
+
+def test_alignment_keeps_the_indent_of_every_paragraph(win, app):
+    view = _load(win, app, make_born_digital()[0])
+    face = view._default_style(0)[0]
+    paras = [Para([Span(text, face, 11)], "left", indent) for text, indent in (("One", 20.0), ("Two", 0.0))]
+    view._open_editor(view.pages[0], None, paras, Frame(72, 300, 200), None)
+    cursor = view.editor.text.textCursor()
+    cursor.select(QTextCursor.SelectionType.Document)
+    view.editor.text.setTextCursor(cursor)
+    view.set_alignment("justify")
+    assert [(p.align, p.indent) for p in view.editor.result()[0]] == [("justify", 20.0), ("justify", 0.0)]
+    assert view.commit_edit()

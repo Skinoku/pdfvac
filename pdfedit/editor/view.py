@@ -784,10 +784,9 @@ class PageView(QGraphicsView):
     def set_alignment(self, align: str) -> None:
         if not self.editor:
             return
-        cur = self.editor.text.textCursor()
-        bf = cur.blockFormat()
+        bf = QTextBlockFormat()  # only the alignment: each paragraph keeps its own indent
         bf.setAlignment(ALIGN[align])
-        cur.mergeBlockFormat(bf)
+        self.editor.text.textCursor().mergeBlockFormat(bf)
         self.editor.text.setFocus()
 
     def commit_edit(self) -> bool:

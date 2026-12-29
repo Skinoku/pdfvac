@@ -93,6 +93,12 @@ def test_dialog_remembers_the_handwriting_choice(app, tmp_path):
     assert ClearScanDialog().handwriting.value() == "text"
 
 
+def test_an_unknown_stored_choice_is_ignored(app, tmp_path):
+    QSettings.setPath(QSettings.defaultFormat(), QSettings.Scope.UserScope, str(tmp_path))
+    QSettings("pdfvac", "pdfedit").setValue("handwriting", "neither")
+    assert ClearScanDialog().handwriting.value() == "image"
+
+
 def test_handwriting_choice_reaches_the_conversion(win, monkeypatch):
     runs = []
     monkeypatch.setattr(win, "_run_clearscan", lambda areas=None: runs.append(win._handwriting))

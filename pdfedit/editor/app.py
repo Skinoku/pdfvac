@@ -479,7 +479,7 @@ class MainWindow(QMainWindow):
             return
         if not self.view.commit_edit():
             return
-        dialog = Organizer(self.doc.doc, self.doc.name, self)
+        dialog = Organizer(self.doc.doc, self.doc.name, self, self.doc.path)
         if not dialog.exec():
             return
         try:

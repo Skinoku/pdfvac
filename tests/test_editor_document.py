@@ -250,3 +250,22 @@ def test_words_kept_as_image_are_not_edited_away():
     assert len(doc.images(0)) == 1
     assert "Mario" in doc.doc[0].get_text()  # still found by a search, where the image shows it
     assert "Rossi" not in doc.doc[0].get_text()
+
+
+def test_returning_to_the_saved_state_is_not_a_change(mixed, tmp_path):
+    def edit():
+        block = mixed.blocks(0)[0]
+        mixed.replace_block(block, _restyled(block, block.text + "!"))
+    edit()
+    assert mixed.modified
+    mixed.undo()
+    assert not mixed.modified
+    mixed.redo()
+    mixed.save(tmp_path / "a.pdf")
+    edit()
+    mixed.undo()
+    assert not mixed.modified
+    mixed.undo()
+    assert mixed.modified
+    edit()  # as many steps as when it was saved, but another one
+    assert mixed.modified

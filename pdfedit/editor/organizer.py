@@ -89,11 +89,12 @@ class PageList(QListWidget):
 
 
 class Organizer(QDialog):
-    def __init__(self, doc: pymupdf.Document, name: str, parent: QWidget | None = None):
+    def __init__(self, doc: pymupdf.Document, name: str, parent: QWidget | None = None, path: Path | None = None):
         super().__init__(parent)
         self.settings = QSettings("pdfvac", "pdfedit")
         self.arrangement = Arrangement(doc)
         self.stem = Path(name).stem
+        self.path = path
         self.clipboard: list[PageRef] = []
         self._thumbs: OrderedDict[tuple, QPixmap] = OrderedDict()
         self.setWindowTitle(tr("organize").replace("&", "").rstrip("…"))
@@ -351,6 +352,8 @@ class Organizer(QDialog):
         if not path:
             return
         path = Path(path if path.lower().endswith(".pdf") else path + ".pdf")
+        if self._is_open([path]):
+            return
         append = False
         if path.exists():
             box = QMessageBox(QMessageBox.Icon.Question, self.windowTitle(), tr("export_exists", name=path.name),
@@ -369,12 +372,21 @@ class Organizer(QDialog):
             return
         digits = len(str(self.list.count()))
         jobs = [([r], Path(folder) / f"{self.stem}_{r + 1:0{digits}d}.pdf") for r in self.rows()]
+        if self._is_open([p for _, p in jobs]):
+            return
         existing = [p.name for _, p in jobs if p.exists()]
         names = "\n".join(existing[:10]) + ("\n…" if len(existing) > 10 else "")
         if existing and QMessageBox.question(self, self.windowTitle(), tr("overwrite", names=names)) \
                 != QMessageBox.StandardButton.Yes:
             return
         self._export(jobs)
+
+    def _is_open(self, paths: list[Path]) -> bool:
+        """Refuses the file open in the editor: the next save there would overwrite the export."""
+        if not self.path or self.path.resolve() not in (p.resolve() for p in paths):
+            return False
+        QMessageBox.warning(self, self.windowTitle(), tr("export_open_file", name=self.path.name))
+        return True
 
     def _export(self, jobs: list[tuple[list[int], Path]], append: bool = False) -> None:
         try:

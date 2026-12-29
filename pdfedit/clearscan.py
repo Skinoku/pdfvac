@@ -29,7 +29,7 @@ LIGHT, DARK = 0.15, 0.85  # scanned ink taken as white and as solid: gives it th
 
 @dataclass
 class Options:
-    lang: str = "eng"
+    lang: str = "ita+eng"
     background: str = "auto"  # auto | keep | none
     handwriting: str = "image"  # image: words no font matches stay as scanned | text: all become text
     suspect_conf: float = 40.0
@@ -608,26 +608,27 @@ def _convert(src: Path, dst: Path, opts: Options, catalog: FontCatalog, pages: l
              cancelled: Callable[[], bool] | None) -> dict:
     doc = pymupdf.open(src)
     pages = pages if pages is not None else list(range(len(doc)))
+    todo = list(dict.fromkeys(pages))  # a page asked for twice is converted once
     results: dict[int, tuple] = {}
     partial: dict[int, PageAreas] = {}
     if areas is not None:
-        for p in pages:
+        for p in todo:
             states = areas[p].states(visible_box(doc[p]))
             if states == {False} and rest == "keep":
                 results[p] = p, None, 0, 0, 0
             elif False in states:
                 partial[p] = areas[p]
-    tasks = [(str(src), p, opts, True, partial.get(p), rest) for p in pages if p not in results]
+    tasks = [(str(src), p, opts, True, partial.get(p), rest) for p in todo if p not in results]
     jobs = opts.jobs or _default_jobs(len(tasks))
     if progress and results:
-        progress(len(results), len(pages))
+        progress(len(results), len(todo))
     # what can be cancelled has to run in processes that can be stopped
     found = map(_work, [(*t[:3], False, *t[4:]) for t in tasks]) if jobs == 1 and cancelled is None \
         else _parallel(tasks, jobs, cancelled or (lambda: False))
     for r in found:
         results[r[0]] = r
         if progress:
-            progress(len(results), len(pages))
+            progress(len(results), len(todo))
 
     def check() -> None:
         if cancelled and cancelled():

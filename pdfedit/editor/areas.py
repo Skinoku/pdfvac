@@ -26,7 +26,9 @@ class ClearScanDialog(QDialog):
         group = QGroupBox(tr("group_handwriting"))
         root.addWidget(group)
         self.handwriting = Choice(self, QVBoxLayout(group), "handwriting", ["image", "text"])
-        self.handwriting.select(self.settings.value("handwriting", "image"))
+        stored = self.settings.value("handwriting")
+        if stored in self.handwriting.buttons_by_value:
+            self.handwriting.select(stored)
         group = QGroupBox(tr("group_scope"))
         root.addWidget(group)
         self.scope = Choice(self, QVBoxLayout(group), "scope", ["whole", "except", "only"])
