@@ -24,7 +24,8 @@ INSTALLATION (Manjaro / Arch)
     ~/.local/share/pipx/venvs/ocrmypdf/bin/python pdfvac.py scan.pdf
 
     What each mode needs:
-      OCR                      ocrmypdf, tesseract (+ unpaper for --clean, ghostscript for --gs and --pdfa)
+      OCR                      ocrmypdf, tesseract (+ unpaper for --clean, ghostscript for --gs and --pdfa,
+                               and always with ocrmypdf 16)
       --compress-only          ghostscript
       --dedup-font             + pikepdf
       --shrink-fonts           + pikepdf, fonttools, pillow, poppler (verification)
@@ -100,7 +101,7 @@ def warn_ignored(args, defaults: argparse.ArgumentParser) -> None:
 
 def check_tools(clean: bool, ghostscript: bool) -> None:
     required = {"tesseract": "tesseract-ocr"}
-    if ghostscript:
+    if ghostscript or getattr(ocrmypdf, "__version__", "").startswith("16."):  # 17 made it optional
         required["gs"] = "ghostscript"
     if clean:
         required["unpaper"] = "unpaper"

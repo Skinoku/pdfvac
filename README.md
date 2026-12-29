@@ -33,7 +33,7 @@ What each mode needs:
 
 | Mode | Requirements |
 |---|---|
-| OCR | `ocrmypdf`, `tesseract` (+ `unpaper` for `--clean`, `ghostscript` for `--gs` and `--pdfa`) |
+| OCR | `ocrmypdf`, `tesseract` (+ `unpaper` for `--clean`, `ghostscript` for `--gs` and `--pdfa`, and always with `ocrmypdf` 16) |
 | `--compress-only` | `ghostscript` |
 | `--dedup-font` | + `pikepdf` |
 | `--shrink-fonts` | + `pikepdf`, `fonttools`, `pillow`, `poppler` (for the verification) |

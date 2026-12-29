@@ -1,3 +1,4 @@
+import io
 import os
 import shutil
 import subprocess
@@ -117,7 +118,17 @@ def _text_pdf(path, *texts):
     doc.save(path)
 
 
+def test_pages_are_counted_as_ocrmypdf_does(tmp_path):
+    pytest.importorskip("ocrmypdf")
+    doc = pymupdf.open()
+    for x, text in ((72, "text"), (72, " "), (5000, "off the page"), (72, "")):
+        doc.new_page().insert_text((x, 100), text)
+    doc.save(tmp_path / "a.pdf")
+    assert tools._count_text(tmp_path / "a.pdf") == tools._count_text(io.BytesIO(doc.tobytes())) == (3, 4)
+
+
 def test_leaving_pages_with_text_needs_confirmation(tmp_path, capable, monkeypatch):
+    pytest.importorskip("ocrmypdf")
     _text_pdf(tmp_path / "a.pdf", "one", "")
     _text_pdf(tmp_path / "b.pdf", "", "two", "three")
     _text_pdf(tmp_path / "c_ocr.pdf", "skipped by pdfvac")
@@ -144,7 +155,14 @@ def test_leaving_pages_with_text_needs_confirmation(tmp_path, capable, monkeypat
     assert len(asked) == 4
 
 
+@pytest.mark.parametrize("version, needed", [("16.13.0", True), ("17.0.0", False)])
+def test_ocrmypdf_16_always_needs_ghostscript(monkeypatch, version, needed):
+    monkeypatch.setattr(tools.importlib.metadata, "version", lambda _: version)
+    assert ("gs" in tools.OcrDialog(None).tools()) == needed
+
+
 def test_missing_programs_are_named_before_starting(tmp_path, monkeypatch):
+    monkeypatch.setattr(tools, "ocr_needs_ghostscript", lambda: False)
     _text_pdf(tmp_path / "a.pdf", "")
     monkeypatch.setattr(tools.shutil, "which", lambda tool: None)
     warned = []

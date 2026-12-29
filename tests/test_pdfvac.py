@@ -231,6 +231,15 @@ def test_only_the_programs_in_use_are_required(tmp_path, monkeypatch, flags, nee
         assert complaint in _main(monkeypatch, tmp_path / "missing.pdf", *flags)
 
 
+def test_ocrmypdf_16_always_requires_ghostscript(monkeypatch):
+    monkeypatch.setattr(pdfvac.shutil, "which", lambda tool: tool != "gs")
+    monkeypatch.setattr(pdfvac, "ocrmypdf", SimpleNamespace(__version__="17.0.0"))
+    pdfvac.check_tools(False, False)
+    monkeypatch.setattr(pdfvac, "ocrmypdf", SimpleNamespace(__version__="16.13.0"))
+    with pytest.raises(SystemExit, match="ghostscript"):
+        pdfvac.check_tools(False, False)
+
+
 def test_pages_left_without_ocr_are_reported(tmp_path, capsys):
     pytest.importorskip("ocrmypdf")
     doc = pymupdf.open()

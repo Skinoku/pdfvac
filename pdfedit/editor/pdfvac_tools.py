@@ -1,7 +1,9 @@
 """Dialogs that run pdfvac.py: classic OCR and optimization."""
 from __future__ import annotations
 
+import importlib.metadata
 import importlib.util
+import io
 import os
 import shutil
 import signal
@@ -33,6 +35,14 @@ def remove_background_supported() -> bool:
     except OSError:
         return True
     return "--remove-background is temporarily not implemented" not in source
+
+
+def ocr_needs_ghostscript() -> bool:
+    """ocrmypdf 16 refuses to start without it, whatever the options."""
+    try:
+        return importlib.metadata.version("ocrmypdf").startswith("16.")
+    except importlib.metadata.PackageNotFoundError:
+        return False
 
 
 @dataclass
@@ -263,8 +273,14 @@ class ToolDialog(QDialog):
             super().accept()
 
 
-def _count_text(doc: pymupdf.Document) -> tuple[int, int]:
-    return sum(bool(page.get_text().strip()) for page in doc), len(doc)
+def _count_text(source: Path | io.BytesIO) -> tuple[int, int]:
+    """Pages with text, as ocrmypdf sees them when it skips some: blanks and text off the page count too."""
+    try:
+        from ocrmypdf.pdfinfo import PdfInfo
+        pages = [page.has_text for page in PdfInfo(source).pages]
+    except Exception:  # noqa: BLE001 - damaged, locked, or no ocrmypdf: the run reports it
+        return 0, 0
+    return sum(pages), len(pages)
 
 
 class OcrDialog(ToolDialog):
@@ -339,7 +355,7 @@ class OcrDialog(ToolDialog):
         return out + [flag for flag, wanted in flags.items() if wanted]
 
     def tools(self) -> dict[str, str]:
-        ghostscript = {} if self.format.value() == "pdf" else {"gs": "ghostscript"}
+        ghostscript = {"gs": "ghostscript"} if self.format.value() != "pdf" or ocr_needs_ghostscript() else {}
         return {"tesseract": "tesseract"} | ghostscript
 
     def _confirmed(self, job: Job) -> bool:
@@ -355,16 +371,9 @@ class OcrDialog(ToolDialog):
 
     def _pages_with_text(self, job: Job) -> tuple[int, int]:
         if job.source is None:
-            return _count_text(self.doc.doc)
-        have = total = 0
-        for path in _pdfs(job.source) if job.source.is_dir() else [job.source]:
-            try:
-                with pymupdf.open(path) as doc:
-                    counts = _count_text(doc)
-            except (RuntimeError, ValueError):  # damaged or locked: the run reports it
-                continue
-            have, total = have + counts[0], total + counts[1]
-        return have, total
+            return _count_text(io.BytesIO(self.doc.doc.tobytes()))
+        counts = [_count_text(path) for path in (_pdfs(job.source) if job.source.is_dir() else [job.source])]
+        return sum(have for have, _ in counts), sum(total for _, total in counts)
 
     def problem(self, job: Job) -> str | None:
         return super().problem(job) or (None if self.lang.text().strip() else tr("lang_missing"))

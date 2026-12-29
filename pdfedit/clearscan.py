@@ -636,7 +636,7 @@ def _convert(src: Path, dst: Path, opts: Options, catalog: FontCatalog, pages: l
             raise Cancelled
 
     recreated = recreate.recreate([r[1] for _, r in sorted(results.items()) if r[1] is not None], check)
-    texts = (_text(results[p][1]) if results[p][1] else doc[p].get_text() for p in todo)
+    texts = (_text(doc[p], results[p][1], partial.get(p)) for p in todo)
     builder = PdfBuilder(catalog, main_language(opts.lang, texts))
     stats = {"converted": 0, "copied": 0, "recreated": len(recreated)}
     for pno in pages:
@@ -656,8 +656,14 @@ def _convert(src: Path, dst: Path, opts: Options, catalog: FontCatalog, pages: l
     return stats
 
 
-def _text(page: PageLayout) -> str:
-    return " ".join(w.text for p in page.paragraphs for ln in p.lines for w in ln.words)
+def _text(page: pymupdf.Page, layout: PageLayout | None, areas: PageAreas | None) -> str:
+    """What the page will say: the converted words, and those of the source that stay."""
+    if layout is None:
+        return page.get_text()
+    words = [w.text for p in layout.paragraphs for ln in p.lines for w in ln.words]
+    if layout.original is not None:
+        words += [w[4] for w in page.get_text("words") if not areas.included(*text_centre(w[:4], page))]
+    return " ".join(words)
 
 
 def _image_to_pdf(path: Path) -> Path:
