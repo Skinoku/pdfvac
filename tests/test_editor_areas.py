@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("PDFEDIT_LANG", "en")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 
-from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QPointF, QSettings, Qt  # noqa: E402
 from PySide6.QtGui import QKeyEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
@@ -80,6 +80,26 @@ def test_dialog_offers_the_rest_only_for_areas(app):
     assert dialog.rest_group.isEnabled()
     dialog.lang.setText(" ")
     assert not dialog.ok.isEnabled()
+
+
+def test_dialog_remembers_the_handwriting_choice(app, tmp_path):
+    QSettings.setPath(QSettings.defaultFormat(), QSettings.Scope.UserScope, str(tmp_path))
+    dialog = ClearScanDialog()
+    assert dialog.handwriting.value() == "image"
+    dialog.handwriting.select("text")
+    dialog.reject()
+    assert ClearScanDialog().handwriting.value() == "image"
+    dialog.accept()
+    assert ClearScanDialog().handwriting.value() == "text"
+
+
+def test_handwriting_choice_reaches_the_conversion(win, monkeypatch):
+    runs = []
+    monkeypatch.setattr(win, "_run_clearscan", lambda areas=None: runs.append(win._handwriting))
+    for mode in ("text", "image"):
+        monkeypatch.setattr(ClearScanDialog, "exec", lambda dialog: dialog.handwriting.select(mode) or 1)
+        win.clearscan()
+    assert runs == ["text", "image"]
 
 
 def test_whole_document_runs_at_once_without_areas(win, monkeypatch):

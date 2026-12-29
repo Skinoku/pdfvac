@@ -71,11 +71,11 @@ add_image:
   en: "Add image…"
   it: "Aggiungi immagine…"
 clearscan:
-  en: "Make Scan &Editable (ClearScan)…"
-  it: "Rendi &modificabile la scansione (ClearScan)…"
-handwriting:
-  en: "&Handwriting"
-  it: "&Scrittura a mano"
+  en: "ClearScan"
+  it: "ClearScan"
+group_handwriting:
+  en: "Ambiguous text (e.g. handwriting)"
+  it: "Testo ambiguo (es. scrittura a mano)"
 handwriting_image:
   en: "Keep as Image"
   it: "Mantieni come immagine"
@@ -191,8 +191,8 @@ saved:
   en: "Saved {path}"
   it: "Salvato {path}"
 image_only_hint:
-  en: "This page has no editable text: use Tools ▸ Make Scan Editable."
-  it: "Questa pagina non ha testo modificabile: usa Strumenti ▸ Rendi modificabile la scansione."
+  en: "This page has no editable text: use Tools ▸ ClearScan."
+  it: "Questa pagina non ha testo modificabile: usa Strumenti ▸ ClearScan."
 classic_ocr:
   en: "Classic &OCR (Searchable Text)…"
   it: "&OCR classico (testo ricercabile)…"
