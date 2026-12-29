@@ -111,11 +111,63 @@ def test_outputs_of_earlier_runs_are_not_expected_again(tmp_path):
     assert d._existing_targets(d.job()) == [tmp_path / "a_ocr.pdf"]
 
 
+def _text_pdf(path, *texts):
+    doc = pymupdf.open()
+    for text in texts:
+        doc.new_page().insert_text((72, 100), text)
+    doc.save(path)
+
+
+def test_leaving_pages_with_text_needs_confirmation(tmp_path, capable, monkeypatch):
+    _text_pdf(tmp_path / "a.pdf", "one", "")
+    _text_pdf(tmp_path / "b.pdf", "", "two", "three")
+    _text_pdf(tmp_path / "c_ocr.pdf", "skipped by pdfvac")
+    (tmp_path / "bad.pdf").write_bytes(b"not a PDF")
+    asked, answer = [], QtWidgets.QMessageBox.StandardButton.No
+    monkeypatch.setattr(QtWidgets.QMessageBox, "question", lambda *a: asked.append(a[-1]) or answer)
+    accepted = QtWidgets.QDialog.DialogCode.Accepted
+    d = tools.OcrDialog(None)
+    d.source_path.setText(str(tmp_path / "a.pdf"))
+    d.accept()
+    assert "1 of 2" in asked[-1] and d.result() != accepted
+    d.source.select("folder")
+    d.source_path.setText(str(tmp_path))
+    d.accept()
+    assert "3 of 5" in asked[-1] and d.result() != accepted
+    answer = QtWidgets.QMessageBox.StandardButton.Yes
+    d.accept()
+    assert d.result() == accepted and len(asked) == 3
+    d = tools.OcrDialog(EditableDocument(tmp_path / "a.pdf"))
+    d.accept()
+    assert "1 of 2" in asked[-1] and len(asked) == 4
+    d.existing.select("force")
+    d.accept()
+    assert len(asked) == 4
+
+
+def test_missing_programs_are_named_before_starting(tmp_path, monkeypatch):
+    _text_pdf(tmp_path / "a.pdf", "")
+    monkeypatch.setattr(tools.shutil, "which", lambda tool: None)
+    warned = []
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning", lambda *a: warned.append(a[-1]))
+    for dialog, setup, names in ((tools.OcrDialog, None, ["tesseract"]),
+                                 (tools.OcrDialog, "pdfa", ["tesseract", "ghostscript"]),
+                                 (tools.OptimizeDialog, None, ["ghostscript"])):
+        d = dialog(None)
+        d.source_path.setText(str(tmp_path / "a.pdf"))
+        if setup:
+            d.format.select(setup)
+        d.accept()
+        assert d.result() != QtWidgets.QDialog.DialogCode.Accepted
+        assert [n for n in ("tesseract", "ghostscript") if n in warned[-1]] == names
+
+
 def test_existing_output_needs_confirmation(tmp_path, monkeypatch):
     (tmp_path / "a.pdf").touch()
     (tmp_path / "a_compressed.pdf").touch()
     d = tools.OptimizeDialog(None)
     d.source_path.setText(str(tmp_path / "a.pdf"))
+    monkeypatch.setattr(tools.shutil, "which", lambda tool: tool)
     answers = [QtWidgets.QMessageBox.StandardButton.No, QtWidgets.QMessageBox.StandardButton.Yes]
     monkeypatch.setattr(QtWidgets.QMessageBox, "question", lambda *a: answers.pop(0))
     d.accept()

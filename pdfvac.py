@@ -24,7 +24,7 @@ INSTALLATION (Manjaro / Arch)
     ~/.local/share/pipx/venvs/ocrmypdf/bin/python pdfvac.py scan.pdf
 
     What each mode needs:
-      OCR                      ocrmypdf, tesseract, ghostscript (+ unpaper for --clean)
+      OCR                      ocrmypdf, tesseract (+ unpaper for --clean, ghostscript for --gs and --pdfa)
       --compress-only          ghostscript
       --dedup-font             + pikepdf
       --shrink-fonts           + pikepdf, fonttools, pillow, poppler (verification)
@@ -77,10 +77,31 @@ except ImportError:
 
 # outputs of earlier runs; _compresso is the suffix that older versions used
 OWN_SUFFIXES = ("_ocr", "_compressed", "_compresso")
+OCR_OPTIONS = ("lang", "jobs", "clean", "remove_background", "no_deskew", "no_rotate", "max_compress", "gs", "pdfa",
+               "force_ocr", "redo_ocr")
 
 
-def check_tools(clean: bool) -> None:
-    required = {"tesseract": "tesseract-ocr", "gs": "ghostscript"}
+def warn_ignored(args, defaults: argparse.ArgumentParser) -> None:
+    """Names the options that have no effect together with the others."""
+    def given(*names: str) -> str:
+        return ", ".join("--" + n.replace("_", "-") for n in names if getattr(args, n) != defaults.get_default(n))
+
+    if args.output and args.outdir:
+        print("[warning] --output already says where to write: ignoring --outdir.", file=sys.stderr)
+    if args.compress_only:
+        if names := given(*OCR_OPTIONS):
+            print(f"[warning] no OCR in this mode: ignoring {names}.", file=sys.stderr)
+        return
+    if names := given("preset"):
+        print(f"[warning] only for --compress-only: ignoring {names}.", file=sys.stderr)
+    if args.redo_ocr and (names := given("clean", "remove_background")):
+        print(f"[warning] --redo-ocr leaves the page images as they are: ignoring {names}.", file=sys.stderr)
+
+
+def check_tools(clean: bool, ghostscript: bool) -> None:
+    required = {"tesseract": "tesseract-ocr"}
+    if ghostscript:
+        required["gs"] = "ghostscript"
     if clean:
         required["unpaper"] = "unpaper"
     missing = [pkg for tool, pkg in required.items() if not shutil.which(tool)]
@@ -103,6 +124,18 @@ def _publish(done: Path, dst: Path) -> None:
     if dst.exists():
         shutil.copymode(dst, done)
     done.replace(dst)
+
+
+def warn_skipped(src: Path) -> None:
+    """Says which pages ocrmypdf is going to leave alone because they have text."""
+    try:
+        from ocrmypdf.pdfinfo import PdfInfo
+        pages = [page.has_text for page in PdfInfo(src).pages]
+    except Exception:  # an unreadable file: the OCR reports it
+        return
+    if any(pages):
+        print(f"    [warning] {sum(pages)} of {len(pages)} pages already have text and are left as they are: "
+              "use --redo-ocr or --force-ocr to process them.", file=sys.stderr)
 
 
 def process(src: Path, dst: Path, args) -> bool:
@@ -131,7 +164,9 @@ def process(src: Path, dst: Path, args) -> bool:
         for k in ("clean", "clean_final", "deskew", "remove_background"):
             opts[k] = False
 
-    print(f"\n>>> {src.name}")
+    print(f"\n>>> {src.name}", flush=True)
+    if "skip_text" in mode:
+        warn_skipped(src)
     # under its final name only once complete: the editor delivers what it finds, even after a crash
     try:
         with _staging(dst) as folder:
@@ -140,9 +175,6 @@ def process(src: Path, dst: Path, args) -> bool:
             if args.gs:
                 gs_pass(partial)
             _publish(partial, dst)
-    except ocrmypdf.exceptions.PriorOcrFoundError:
-        print("    The PDF already has text: use --redo-ocr or --force-ocr.", file=sys.stderr)
-        return False
     except ocrmypdf.exceptions.ExitCodeException as e:
         print(f"    OCR error: {e}", file=sys.stderr)
         return False
@@ -393,6 +425,7 @@ def main() -> None:
     if args.dedup_font or args.shrink_fonts:
         args.compress_only = True
 
+    warn_ignored(args, p)
     if args.compress_only:
         if not shutil.which("gs"):
             sys.exit("Ghostscript is missing: sudo pacman -S ghostscript")
@@ -402,7 +435,7 @@ def main() -> None:
                   "Drop --gs if you need PDF/A.", file=sys.stderr)
         if ocrmypdf is None:
             sys.exit("ocrmypdf is missing: pip install ocrmypdf (in the venv)")
-        check_tools(args.clean)
+        check_tools(args.clean and not args.redo_ocr, args.gs or args.pdfa)
 
     if args.input.is_dir():
         files = sorted(f for f in args.input.iterdir() if f.suffix.lower() == ".pdf" and f.is_file()

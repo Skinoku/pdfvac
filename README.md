@@ -33,7 +33,7 @@ What each mode needs:
 
 | Mode | Requirements |
 |---|---|
-| OCR | `ocrmypdf`, `tesseract`, `ghostscript` (+ `unpaper` for `--clean`) |
+| OCR | `ocrmypdf`, `tesseract` (+ `unpaper` for `--clean`, `ghostscript` for `--gs` and `--pdfa`) |
 | `--compress-only` | `ghostscript` |
 | `--dedup-font` | + `pikepdf` |
 | `--shrink-fonts` | + `pikepdf`, `fonttools`, `pillow`, `poppler` (for the verification) |
@@ -173,7 +173,8 @@ Results depend heavily on the file: if the fonts take up little space, the gain 
 | `ocrmypdf is missing` | Install `ocrmypdf` in the environment you run the script with (with pipx, use its Python) |
 | `Ghostscript is missing` | Install `ghostscript` from your package manager |
 | `jbig2enc not found` | Only a warning: it works, but scans come out larger |
-| `The PDF already has text` | The PDF already has a text layer: use `--redo-ocr` or `--force-ocr` |
+| `pages already have text and are left as they are` | Only pages without text are recognized: use `--redo-ocr` or `--force-ocr` to process the others too |
+| `ignoring --…` | Those options have no effect in the chosen mode, or together with the others |
 | `Not supported by the installed ocrmypdf` | Your `ocrmypdf` release lacks `--remove-background`: leave the option out |
 | `Font shrinking discarded` | `--shrink-fonts` failed the verification, or `poppler` or `pillow` is missing: the file was only deduplicated |
 

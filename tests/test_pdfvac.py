@@ -70,7 +70,7 @@ def test_unfinished_output_is_private_and_not_taken_as_input(tmp_path, monkeypat
         seen.append(out.parent.stat().st_mode & 0o777)
         assert list(tmp_path.glob("*.pdf")) == [src]
 
-    errors = SimpleNamespace(PriorOcrFoundError=KeyError, ExitCodeException=KeyError)
+    errors = SimpleNamespace(ExitCodeException=KeyError)
     monkeypatch.setattr(pdfvac, "ocrmypdf", SimpleNamespace(ocr=lambda _src, out, **_: write(out), exceptions=errors))
     monkeypatch.setattr(pdfvac, "_run_gs", lambda _src, out, _preset: write(out))
     monkeypatch.setattr(sys, "argv", ["pdfvac.py", str(src), "--gs"])
@@ -145,7 +145,7 @@ def test_negative_jobs_are_refused(tmp_path, monkeypatch):
 def test_an_option_ocrmypdf_lacks_is_reported(tmp_path, monkeypatch, capsys):
     def ocr(*_, **__):
         raise NotImplementedError("--remove-background is temporarily not implemented")
-    errors = SimpleNamespace(PriorOcrFoundError=KeyError, ExitCodeException=KeyError)
+    errors = SimpleNamespace(ExitCodeException=KeyError)
     monkeypatch.setattr(pdfvac, "ocrmypdf", SimpleNamespace(ocr=ocr, exceptions=errors))
     monkeypatch.setattr(pdfvac, "check_tools", lambda *a: None)
     (tmp_path / "a.pdf").touch()
@@ -208,3 +208,49 @@ def test_verification_notices_changed_pages(tmp_path):
         doc.save(tmp_path / f"{name}.pdf")
     same = [pdfvac.verify_same(tmp_path / "a.pdf", tmp_path / f"{n}.pdf") for n in ("b", "text", "look")]
     assert same == [True, False, False]
+
+
+@pytest.mark.parametrize("flags, ignored", [
+    (["--compress-only", "--clean", "--jobs", "2"], ["--clean", "--jobs"]),
+    (["--compress-only", "--preset", "screen"], []),
+    (["--preset", "screen"], ["--preset"]),
+    (["--redo-ocr", "--clean", "--remove-background"], ["--clean", "--remove-background"]),
+    (["--clean"], []),
+    (["-o", "x.pdf", "-d", "y"], ["--outdir"]),
+])
+def test_options_without_effect_are_named(tmp_path, monkeypatch, capsys, flags, ignored):
+    monkeypatch.setattr(pdfvac, "check_tools", lambda *a: None)
+    monkeypatch.setattr(pdfvac, "ocrmypdf", object())
+    monkeypatch.setattr(pdfvac.shutil, "which", lambda tool: tool)
+    _main(monkeypatch, tmp_path / "missing.pdf", *flags)
+    err = capsys.readouterr().err
+    assert err.count("ignoring") == bool(ignored)
+    assert all(name in err.partition("ignoring")[2] for name in ignored)
+
+
+@pytest.mark.parametrize("flags, needed", [
+    ([], {"tesseract"}),
+    (["--gs"], {"tesseract", "gs"}),
+    (["--pdfa"], {"tesseract", "gs"}),
+    (["--clean"], {"tesseract", "unpaper"}),
+    (["--clean", "--redo-ocr"], {"tesseract"}),
+])
+def test_only_the_programs_in_use_are_required(tmp_path, monkeypatch, flags, needed):
+    monkeypatch.setattr(pdfvac, "ocrmypdf", object())
+    for installed, complaint in ((needed, "Invalid path"), (set(), "Missing packages")):
+        monkeypatch.setattr(pdfvac.shutil, "which", lambda tool, have=installed: tool in have)
+        assert complaint in _main(monkeypatch, tmp_path / "missing.pdf", *flags)
+
+
+def test_pages_left_without_ocr_are_reported(tmp_path, capsys):
+    pytest.importorskip("ocrmypdf")
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 100), "Text")
+    doc.new_page()
+    doc.save(tmp_path / "a.pdf")
+    pdfvac.warn_skipped(tmp_path / "a.pdf")
+    assert "1 of 2 pages" in capsys.readouterr().err
+    doc.delete_page(0)
+    doc.save(tmp_path / "b.pdf")
+    pdfvac.warn_skipped(tmp_path / "b.pdf")
+    assert not capsys.readouterr().err

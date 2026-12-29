@@ -108,6 +108,19 @@ def test_handwriting_choice_reaches_the_conversion(win, monkeypatch):
     assert runs == ["text", "image"]
 
 
+def test_losing_the_undo_history_needs_confirmation(win, monkeypatch):
+    runs, asked, answer = [], [], editor_app.QMessageBox.StandardButton.No
+    monkeypatch.setattr(win, "_run_clearscan", lambda areas=None: runs.append(areas))
+    monkeypatch.setattr(editor_app.QMessageBox, "question", lambda *a: asked.append(a[-1]) or answer)
+    _enter(win, monkeypatch, "whole")
+    assert len(runs) == 1 and not asked  # nothing to lose
+    win.doc.replace_block(win.doc.blocks(0)[0], [])
+    assert _enter(win, monkeypatch, "only") is None and len(asked) == 1  # before any area is drawn
+    answer = editor_app.QMessageBox.StandardButton.Yes
+    _enter(win, monkeypatch, "whole")
+    assert len(runs) == 2 and len(asked) == 2
+
+
 def test_whole_document_runs_at_once_without_areas(win, monkeypatch):
     runs = []
     monkeypatch.setattr(win, "_run_clearscan", lambda areas=None: runs.append(areas))

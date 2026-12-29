@@ -312,8 +312,13 @@ class Organizer(QDialog):
     def _dir(self) -> str:
         return self.settings.value("last_dir", str(Path.home()))
 
+    def _remember(self, folder: Path) -> None:
+        self.settings.setValue("last_dir", str(folder))
+
     def insert_dialog(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(self, tr("insert_pages"), self._dir(), tr("open_filter"))
+        if paths:
+            self._remember(Path(paths[0]).parent)
         at = self._after()
         for path in paths:
             at += self.insert_file(Path(path), at)
@@ -395,6 +400,7 @@ class Organizer(QDialog):
         except Exception as e:  # noqa: BLE001 - reported to the user
             QMessageBox.critical(self, tr("error_title"), tr("save_failed", error=e))
             return
+        self._remember(jobs[-1][1].parent)
         QMessageBox.information(self, self.windowTitle(), tr("exported", path=jobs[-1][1] if len(jobs) == 1
                                                              else jobs[-1][1].parent))
 

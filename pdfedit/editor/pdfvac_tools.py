@@ -10,9 +10,10 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+import pymupdf
 from PySide6.QtCore import QProcess, QProcessEnvironment, QSettings, Qt
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QGroupBox, QHBoxLayout,
-                               QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QDialog, QDialogButtonBox, QFileDialog, QGroupBox,
+                               QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
                                QRadioButton, QSpinBox, QVBoxLayout, QWidget)
 
 from .document import EditableDocument
@@ -42,6 +43,11 @@ class Job:
     out_file: Path | None
     out_dir: Path | None
     open_result: bool
+
+
+def _pdfs(folder: Path) -> list[Path]:
+    """What pdfvac.py processes in a folder."""
+    return [f for f in folder.iterdir() if f.suffix.lower() == ".pdf" and not f.stem.endswith(OWN_SUFFIXES)]
 
 
 class Choice(QButtonGroup):
@@ -216,7 +222,17 @@ class ToolDialog(QDialog):
             return tr("source_folder_missing")
         if not (job.out_file or job.out_dir):
             return tr("output_missing")
+        if missing := [name for tool, name in self.tools().items() if not shutil.which(tool)]:
+            return tr("tools_missing", names=", ".join(missing))
         return None
+
+    def tools(self) -> dict[str, str]:
+        """The programs the chosen options need, and what to call them."""
+        raise NotImplementedError
+
+    def _confirmed(self, job: Job) -> bool:
+        """Whether to go on, after asking about anything the user may not expect."""
+        return True
 
     def _existing_targets(self, job: Job) -> list[Path]:
         if job.out_file:
@@ -225,8 +241,7 @@ class ToolDialog(QDialog):
             if job.source is None:
                 stems = [Path(self.doc.name).stem]
             elif job.source.is_dir():
-                stems = [f.stem for f in job.source.iterdir()
-                         if f.suffix.lower() == ".pdf" and not f.stem.endswith(OWN_SUFFIXES)]
+                stems = [f.stem for f in _pdfs(job.source)]
             else:
                 stems = [job.source.stem]
             targets = [job.out_dir / f"{s}{job.suffix}.pdf" for s in stems]
@@ -242,7 +257,12 @@ class ToolDialog(QDialog):
             if QMessageBox.question(self, self.windowTitle(), tr("overwrite", names=names)) \
                     != QMessageBox.StandardButton.Yes:
                 return
-        super().accept()
+        if self._confirmed(job):
+            super().accept()
+
+
+def _count_text(doc: pymupdf.Document) -> tuple[int, int]:
+    return sum(bool(page.get_text().strip()) for page in doc), len(doc)
 
 
 class OcrDialog(ToolDialog):
@@ -316,6 +336,34 @@ class OcrDialog(ToolDialog):
         }
         return out + [flag for flag, wanted in flags.items() if wanted]
 
+    def tools(self) -> dict[str, str]:
+        ghostscript = {} if self.format.value() == "pdf" else {"gs": "ghostscript"}
+        return {"tesseract": "tesseract"} | ghostscript
+
+    def _confirmed(self, job: Job) -> bool:
+        if self.existing.value() != "skip":
+            return True
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            have, total = self._pages_with_text(job)
+        finally:
+            QApplication.restoreOverrideCursor()
+        return not have or QMessageBox.question(self, self.windowTitle(), tr("text_skipped", count=have, total=total)) \
+            == QMessageBox.StandardButton.Yes
+
+    def _pages_with_text(self, job: Job) -> tuple[int, int]:
+        if job.source is None:
+            return _count_text(self.doc.doc)
+        have = total = 0
+        for path in _pdfs(job.source) if job.source.is_dir() else [job.source]:
+            try:
+                with pymupdf.open(path) as doc:
+                    counts = _count_text(doc)
+            except (RuntimeError, ValueError):  # damaged or locked: the run reports it
+                continue
+            have, total = have + counts[0], total + counts[1]
+        return have, total
+
     def problem(self, job: Job) -> str | None:
         return super().problem(job) or (None if self.lang.text().strip() else tr("lang_missing"))
 
@@ -335,6 +383,9 @@ class OptimizeDialog(ToolDialog):
         self.preset.select("ebook")
         box = self._group(right, "fonts")
         self.fonts = Choice(self, box, "fonts", ["keep", "dedup", "shrink"])
+
+    def tools(self) -> dict[str, str]:
+        return {"gs": "ghostscript"}
 
     def options(self) -> list[str]:
         fonts = {"keep": [], "dedup": ["--dedup-font"], "shrink": ["--shrink-fonts"]}

@@ -125,6 +125,8 @@ it from the file manager onto the window.
 - **ClearScan** (`Ctrl+Shift+R`) makes a scan editable: it runs on the open
   document in the background and opens the result as an unsaved document. It can
   be cancelled at any time.
+  If there are unsaved changes or an undo history, it first asks to continue:
+  neither can be undone in the new document.
   The dialog chooses whether ambiguous text, such as handwriting, is kept as
   image or converted to text. Words kept as image are not part of the editable
   text, so editing the text around them leaves them in place.
@@ -135,6 +137,8 @@ it from the file manager onto the window.
   file or a folder. Options that exclude each other are radio buttons. PDF/A
   and the extra Ghostscript pass are exclusive because the pass strips PDF/A
   conformance. Options the installed tools cannot perform are greyed out.
+  Before starting, a message names any missing program, and OCR asks to
+  continue when pages that already contain text would be left as they are.
   Nothing is written to the destination if the run is cancelled.
 
 - **Organize Pages** (Tools menu, `Ctrl+Shift+O`): thumbnails to reorder by
