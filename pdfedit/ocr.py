@@ -35,6 +35,7 @@ def check_tesseract(lang: str) -> None:
         raise OcrError(f"Tesseract language data missing: {', '.join(missing)} "
                        f"(e.g. pacman -S tesseract-data-{missing[0]})")
 
+
 MAX_SHEET = 30000  # px; Tesseract refuses images over 32767
 
 

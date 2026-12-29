@@ -11,7 +11,7 @@ It has two modes:
 
 OCR relies on [OCRmyPDF](https://github.com/ocrmypdf/OCRmyPDF) and [Tesseract](https://github.com/tesseract-ocr/tesseract); compression on [Ghostscript](https://ghostscript.com/), [pikepdf](https://github.com/pikepdf/pikepdf) and [fontTools](https://github.com/fonttools/fonttools).
 
-> **What it does not do:** it produces searchable, selectable text *under* the page image. It is not a PDF editor and does not rebuild layout and fonts like the "Edit PDF" feature of Acrobat Pro.
+> **What it does not do:** it produces searchable, selectable text *under* the page image. To edit a PDF, or to turn a scan into real, editable text, use [pdfedit](#pdfedit-the-editor), in this same repository.
 
 ## Features
 
@@ -178,6 +178,18 @@ Results depend heavily on the file: if the fonts take up little space, the gain 
 | `Not supported by the installed ocrmypdf` | Your `ocrmypdf` release lacks `--remove-background`: leave the option out |
 | `Font shrinking discarded` | `--shrink-fonts` failed the verification, or `poppler` or `pillow` is missing: the file was only deduplicated |
 
+## pdfedit, the editor
+
+The repository also contains **pdfedit**, a PDF editor with a graphical interface. It edits text and images, organizes pages, retouches parts of a page, and turns scans into PDFs with real, editable text (ClearScan). It also runs `pdfvac.py` from its Tools menu.
+
+```bash
+./pdfedit.sh file.pdf             # open the editor (installs the Python packages on first use)
+./pdfedit.sh clearscan scan.pdf   # -> scan_editable.pdf
+./pdfedit.sh install              # add it to the application menu
+```
+
+See [docs/pdfedit.md](docs/pdfedit.md) for the details.
+
 ## Privacy
 
 The script processes files locally and sends nothing over the network. If you open an issue, don't attach PDFs with personal data: use a test document.
@@ -189,3 +201,10 @@ GNU General Public License v3.0. The dependencies have their own licenses: check
 ## Contributing
 
 Bug reports and pull requests are welcome. For a bug, give the command you used, the versions of Python and `ocrmypdf`, and the complete error message.
+
+To run the tests:
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```

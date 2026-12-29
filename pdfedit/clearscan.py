@@ -390,7 +390,7 @@ def _stencils(rec: _Recognized, dark: np.ndarray, text_mask: np.ndarray, kept: n
     _, labels, _, centroids = cv2.connectedComponentsWithStats(rec.ink.astype(np.uint8), connectivity=8)
     layers: list[tuple[tuple, np.ndarray]] = []
     for _, w in words:
-        x0, y0, x1, y1 = box = _union(w.box, w.ink)
+        x0, y0, x1, y1 = _union(w.box, w.ink)
         found = np.unique(labels[y0:y1, x0:x1])
         c = centroids[found]
         # whole letters only: a neighbour's descender stays with its own word

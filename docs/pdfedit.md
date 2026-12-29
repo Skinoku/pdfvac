@@ -24,7 +24,7 @@ python -m pdfedit clearscan scan.pdf --background keep   # keep paper texture
 ## Requirements
 
 - `tesseract` with the language data you use (`tesseract-data-ita`, `tesseract-data-eng`)
-- Python packages: `pymupdf numpy opencv-python-headless fonttools uharfbuzz pillow`
+- Python packages: those in `requirements-pdfedit.txt`, which `pdfedit.sh` installs
 - Fonts: matching uses every installed TrueType/OpenType font with Latin
   letters, including light, black and condensed cuts and the named instances of
   variable fonts. Between look-alikes the common document families win

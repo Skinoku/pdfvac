@@ -238,7 +238,7 @@ def assign(paragraphs: list[Paragraph], samples: dict[int, Sample], catalog: Fon
     par_samples = [[samples[id(w)] for ln in p.lines for w in ln.words if id(w) in samples] for p in paragraphs]
     ranking = rank_families(par_samples, catalog)
     for par, ps in zip(paragraphs, par_samples):
-        family = _paragraph_family(ps, catalog, ranking[:max(FINALISTS, 1)])
+        family = _paragraph_family(ps, catalog, ranking[:FINALISTS])
         sizes = {}
         for ln in par.lines:
             fits = [(s, b) for w in ln.words if (s := samples.get(id(w))) and (b := best_style(s, catalog, family))]
