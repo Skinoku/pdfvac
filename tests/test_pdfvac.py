@@ -35,6 +35,16 @@ def test_percent_in_the_name(tmp_path):
     assert {p.name for p in tmp_path.iterdir()} <= {src.name, "50%discount_compresso.pdf"}
 
 
+def test_a_replaced_file_keeps_its_permissions(tmp_path):
+    old, new = tmp_path / "old.pdf", tmp_path / "new.pdf"
+    old.write_text("old")
+    old.chmod(0o600)
+    new.write_text("new")
+    new.chmod(0o644)
+    pdfvac._publish(new, old)
+    assert old.read_text() == "new" and old.stat().st_mode & 0o777 == 0o600 and not new.exists()
+
+
 @pytest.mark.skipif(not shutil.which("gs"), reason="needs Ghostscript")
 def test_failed_ghostscript_pass_keeps_the_file(tmp_path, capsys):
     path = tmp_path / "bad.pdf"

@@ -441,7 +441,7 @@ class RunDialog(QDialog):
             os.close(fd)
             try:
                 shutil.copyfile(f, partial)
-                shutil.copymode(f, partial)
+                shutil.copymode(target if target.exists() else f, partial)
                 os.replace(partial, target)
             except BaseException:
                 Path(partial).unlink(missing_ok=True)

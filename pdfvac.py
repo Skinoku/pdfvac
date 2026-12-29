@@ -89,6 +89,14 @@ def check_tools(clean: bool, lossy: bool) -> None:
         print("[avviso] pngquant non trovato: ottimizzazione PNG ridotta.", file=sys.stderr)
 
 
+def _publish(done: Path, dst: Path) -> None:
+    """Moves a finished file to its place, keeping the permissions of the one it replaces."""
+    dst = dst.resolve()
+    if dst.exists():
+        shutil.copymode(dst, done)
+    done.replace(dst)
+
+
 def process(src: Path, dst: Path, args) -> bool:
     mode = {"skip_text": True}
     if args.force_ocr:
@@ -116,17 +124,21 @@ def process(src: Path, dst: Path, args) -> bool:
             opts[k] = False
 
     print(f"\n>>> {src.name}")
+    # under its final name only once complete: the editor delivers what it finds, even after a crash
+    partial = dst.resolve().with_name(f".pdfvac-{os.getpid()}.part.pdf")
     try:
-        ocrmypdf.ocr(src, dst, **opts)
+        ocrmypdf.ocr(src, partial, **opts)
+        if args.gs:
+            gs_pass(partial)
+        _publish(partial, dst)
     except ocrmypdf.exceptions.PriorOcrFoundError:
         print("    Testo gia' presente: usa --redo-ocr o --force-ocr.", file=sys.stderr)
         return False
     except ocrmypdf.exceptions.ExitCodeException as e:
         print(f"    Errore OCR: {e}", file=sys.stderr)
         return False
-
-    if args.gs:
-        gs_pass(dst)
+    finally:
+        partial.unlink(missing_ok=True)
 
     before, after = src.stat().st_size, dst.stat().st_size
     print(f"    {before/1e6:.2f} MB -> {after/1e6:.2f} MB ({(1 - after/before)*100:+.0f}% spazio)")
@@ -327,7 +339,7 @@ def compress_only(src: Path, dst: Path, preset: str, dedup: bool = False, aggres
         tmp.unlink()
         print(f"    Nessun guadagno ({before/1e3:.0f} KB): file non creato.")
         return True
-    tmp.replace(dst)
+    _publish(tmp, dst)
     print(f"    {before/1e3:.0f} KB -> {after/1e3:.0f} KB ({(1 - after/before)*100:.0f}% in meno)")
     return True
 

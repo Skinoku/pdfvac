@@ -5,10 +5,11 @@ import cv2
 import numpy as np
 import pymupdf
 import pytest
+import uharfbuzz as hb
 
 from pdfedit import links
 from pdfedit.areas import PageAreas, pdf_to_view
-from pdfedit.fonts import FontCatalog, metrics
+from pdfedit.fonts import FontCatalog, hb_font, metrics
 from pdfedit.model import Figure, Line, PageLayout, Paragraph, Rule, Word
 from pdfedit.writer import FontSet, PdfBuilder
 
@@ -66,10 +67,19 @@ def _write(tmp_path, build):
     return pymupdf.open(tmp_path / "o.pdf")
 
 
+def _shaped(face, text):
+    """What HarfBuzz itself says, so that FontSet is not checked against its own results."""
+    buf = hb.Buffer()
+    buf.add_str(text)
+    buf.guess_segment_properties()
+    hb.shape(hb_font(face.path, face.index), buf)
+    return [] if any(i.codepoint == 0 for i in buf.glyph_infos) else buf.glyph_positions
+
+
 def _marks_face(catalog):
     for face in catalog.faces:
-        sh = FontSet(catalog)._shape(face, "x\u0323\u0301x")
-        if sh and len(sh.gids) == 4 and any(dy for _, dy in sh.offsets):
+        glyphs = _shaped(face, "x\u0323\u0301x")
+        if len(glyphs) == 4 and any(g.y_offset for g in glyphs):
             return face
     pytest.skip("no font places combining marks")
 
@@ -81,21 +91,20 @@ def test_letters_with_marks_are_read_once_and_drawn_in_place(tmp_path, catalog):
     layout = PageLayout(width=2480, height=3508, dpi=300, paragraphs=[Paragraph([line], line.box)])
     page = _write(tmp_path, lambda b: b.add_page(layout, 595.2, 841.92))[0]
     assert unicodedata.normalize("NFD", page.get_text()).split() == text.split()
-    sh = FontSet(catalog)._shape(face, words[0].text)
     k, pen = 24 / metrics(face).upem, 72
     drawn = [c[2] for s in page.get_texttrace() for c in s["chars"]]
-    for (x, y), adv, (dx, dy) in zip(drawn, sh.advances, sh.offsets):
-        assert (x, y) == pytest.approx((pen + dx * k, 108 - dy * k), abs=0.1)
-        pen += adv * k
+    for (x, y), g in zip(drawn, _shaped(face, words[0].text)):
+        assert (x, y) == pytest.approx((pen + g.x_offset * k, 108 - g.y_offset * k), abs=0.1)
+        pen += g.x_advance * k
 
 
 def test_glyphs_that_stand_for_part_of_a_letter_carry_its_text(tmp_path, catalog):
-    fonts = FontSet(FontCatalog.installed())
     text = "\u0e01\u0e33\u0e01"  # sara am is drawn as two glyphs
-    sh = fonts.shape(catalog.faces[0], text)
-    if fonts.missing or len(sh.gids) < 4:
+    face = next((f for f in FontCatalog.installed().faces if len(_shaped(f, text)) == 4), None)
+    if face is None:
         pytest.skip("no Thai font")
-    word = Word(text, (0, 0, 0, 0), 99, face=sh.face, origin_x=300)
+    assert len(FontSet(catalog).shape(face, text).gids) == 4
+    word = Word(text, (0, 0, 0, 0), 99, face=face, origin_x=300)
     line = Line([word], (300, 400, 1300, 460), baseline=450, size_px=100)
     layout = PageLayout(width=2480, height=3508, dpi=300, paragraphs=[Paragraph([line], line.box)])
     page = _write(tmp_path, lambda b: b.add_page(layout, 595.2, 841.92))[0]

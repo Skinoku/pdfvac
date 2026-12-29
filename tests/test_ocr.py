@@ -83,6 +83,25 @@ def test_lone_characters_are_read_again_and_never_lost(monkeypatch):
     ocr.refine(pars, gray, "eng", 300)
 
 
+def test_words_read_twice_by_overlapping_crops_are_kept_once(monkeypatch):
+    first, second = (100, 100, 105, 130), (110, 100, 115, 130)
+    line = Line([Word("?", first, 10), Word("?", second, 10)], (100, 100, 115, 130))
+    monkeypatch.setattr(ocr, "_reread", lambda *a: [Word("l", first, 90), Word("j", second, 60),
+                                                    Word("1", first, 70), Word("i", second, 90)])
+    ocr.refine([Paragraph([line], line.box)], np.zeros((300, 300), np.uint8), "eng", 300)
+    assert [w.text for w in line.words] == ["l", "i"]
+
+
+@pytest.mark.parametrize("top", [0, 2])
+def test_a_word_read_again_stays_in_its_column(monkeypatch, top):
+    box = (300, 0, 400, 30)
+    left = Line([Word("left", (0, top, 250, 30), 95), Word("?", box, 10)], (0, top, 400, 30))
+    right = Line([Word("right", (500, 0, 900, 30), 95)], (500, 0, 900, 30))
+    monkeypatch.setattr(ocr, "_reread", lambda *a: [Word("word", box, 90)])
+    ocr.refine([Paragraph([ln], ln.box) for ln in (left, right)], np.zeros((100, 1000), np.uint8), "eng", 300)
+    assert [w.text for w in left.words] == ["left", "word"] and len(right.words) == 1
+
+
 @pytest.mark.parametrize("bar, text", [
     ((7, 44, 34, 48), "±30"),
     (None, "+30"),

@@ -1,7 +1,7 @@
 pymupdf>=1.26
 PySide6-Essentials>=6.7
 numpy>=2.0
-opencv-python-headless>=4.9
+opencv-python-headless>=4.10
 fonttools>=4.53
 uharfbuzz>=0.40
 pyyaml>=6.0

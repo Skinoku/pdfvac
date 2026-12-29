@@ -276,14 +276,18 @@ class Organizer(QDialog):
                 continue
             self._thumbs[ref.source, ref.page, ref.size] = self._render(ref)
             while len(self._thumbs) > CACHED:
-                self._thumbs.popitem(last=False)
-            for j in range(self.list.count()):
-                other = self.list.item(j)
-                r = other.data(Qt.ItemDataRole.UserRole)
-                if (r.source, r.page, r.size) == (ref.source, ref.page, ref.size):
-                    other.setIcon(self._icon(r))
+                evicted, _ = self._thumbs.popitem(last=False)
+                self._update_icons(evicted)  # they would keep its pixels in memory
+            self._update_icons((ref.source, ref.page, ref.size))
             return
         self._timer.stop()
+
+    def _update_icons(self, key: tuple) -> None:
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            ref = item.data(Qt.ItemDataRole.UserRole)
+            if (ref.source, ref.page, ref.size) == key:
+                item.setIcon(self._icon(ref) or QIcon(self._placeholder()))
 
     def _render(self, ref: PageRef) -> QPixmap:
         ratio = self.devicePixelRatioF()
