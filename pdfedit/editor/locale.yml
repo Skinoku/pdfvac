@@ -355,6 +355,21 @@ tool_running:
 tool_done:
   en: "Done:\n{names}"
   it: "Completato:\n{names}"
+size_smaller:
+  en: "{before} → {after} ({percent}% smaller)"
+  it: "{before} → {after} ({percent}% in meno)"
+size_larger:
+  en: "{before} → {after} ({percent}% larger)"
+  it: "{before} → {after} ({percent}% in più)"
+size_total:
+  en: "Total: {change}"
+  it: "Totale: {change}"
+not_smaller:
+  en: "no file created, it would not be smaller"
+  it: "nessun file creato, non sarebbe più piccolo"
+open_the_result:
+  en: "Open the Result"
+  it: "Apri il risultato"
 tool_partial:
   en: "Some files failed, {count} were created. See the log below."
   it: "Alcuni file non sono riusciti, {count} creati. Vedi il registro qui sotto."

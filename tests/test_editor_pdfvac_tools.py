@@ -219,7 +219,7 @@ def ocr(src, dst, **options):
     pathlib.Path(dst).write_bytes(b"new")
     {ending}
 class Never(Exception): pass
-errors = types.SimpleNamespace(PriorOcrFoundError=Never, ExitCodeException=Never)
+errors = types.SimpleNamespace(ExitCodeException=Never)
 pdfvac.ocrmypdf = types.SimpleNamespace(ocr=ocr, exceptions=errors)
 pdfvac.check_tools = lambda *a: None
 pdfvac.main()
@@ -281,6 +281,79 @@ def test_menu_action_opens_the_result(tmp_path, pdf, monkeypatch):
     win = MainWindow()
     win.open(tmp_path / "a.pdf")
     monkeypatch.setattr(tools.OptimizeDialog, "exec", lambda self: True)
+    shown = []
+
+    def finish(run):  # press the button once it offers to open the result
+        def poll():
+            if run.button.text() == tools.tr("open_the_result"):
+                shown.append(run.status.text())
+                run.button.click()
+        timer = QTimer(run)
+        timer.timeout.connect(poll)
+        timer.start(20)
+        QTimer.singleShot(30000, run.reject)
+        return QtWidgets.QDialog.exec(run)
+    monkeypatch.setattr(tools.RunDialog, "exec", finish)
     win.a_optimize.trigger()
     assert win.doc.path == tmp_path / "a_compressed.pdf"
+    assert "% smaller)" in shown[0]
     win.close()
+
+
+FAKE = """
+import pathlib, sys
+source, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[3])
+for f in [source] if source.is_file() else sorted(source.glob("*.pdf")):
+    data = f.read_bytes()
+    if not f.stem.startswith("same"):
+        (out / f"{f.stem}_compressed.pdf").write_bytes(data[:len(data) // 4] if f.stem != "grown" else data * 2)
+sys.exit(any(source.glob("bad*")) if source.is_dir() else 0)
+"""
+
+
+@pytest.fixture
+def fake_run(tmp_path, monkeypatch):
+    """Runs a stand-in that shrinks files to a quarter, and returns the finished dialog, still open."""
+    script = tmp_path / "fake.py"
+    script.write_text(FAKE)
+    monkeypatch.setattr(tools, "SCRIPT", script)
+
+    def go(source, open_result=False, review=True):
+        run = tools.RunDialog(tools.Job(source, [], "_compressed", None, tmp_path / "out", open_result, review),
+                              None, "t")
+        run.show()
+        deadline = time.monotonic() + 20
+        while run.button.text() == tools.tr("cancel") and time.monotonic() < deadline:
+            QtWidgets.QApplication.processEvents()
+        return run
+    return go
+
+
+def test_the_savings_of_every_file_are_shown(tmp_path, fake_run):
+    folder = tmp_path / "in"
+    folder.mkdir()
+    for name, size in (("a", 2_000_000), ("grown", 200_000), ("same", 1000), ("old_ocr", 1000)):
+        (folder / f"{name}.pdf").write_bytes(b"x" * size)
+    run = fake_run(folder)
+    text = run.status.text()
+    assert "a: 2.00 MB → 500 KB (75% smaller)" in text
+    assert "grown: 200 KB → 400 KB (100% larger)" in text
+    assert "same: no file created" in text
+    assert "Total: 2.20 MB → 900 KB (59% smaller)" in text
+    (folder / "bad.pdf").write_bytes(b"x" * 1000)
+    run = fake_run(folder)
+    text = run.status.text()
+    assert not run.succeeded and "a: 2.00 MB → 500 KB" in text and "no file created" not in text
+
+
+def test_the_result_opens_only_when_asked_after_the_summary(tmp_path, fake_run):
+    (tmp_path / "a.pdf").write_bytes(b"x" * 8000)
+    run = fake_run(tmp_path / "a.pdf", open_result=True)
+    assert run.isVisible() and "8 KB → 2 KB (75% smaller)" in run.status.text()
+    run.reject()
+    assert run.result() == QtWidgets.QDialog.DialogCode.Rejected
+    run = fake_run(tmp_path / "a.pdf", open_result=True)
+    run.button.click()
+    assert run.result() == QtWidgets.QDialog.DialogCode.Accepted
+    run = fake_run(tmp_path / "a.pdf", open_result=True, review=False)
+    assert not run.isVisible() and run.result() == QtWidgets.QDialog.DialogCode.Accepted

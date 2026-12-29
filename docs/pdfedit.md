@@ -13,7 +13,7 @@ python -m pdfedit clearscan scan.pdf --background keep   # keep paper texture
 
 | Option | Meaning |
 |---|---|
-| `-l, --lang` | Tesseract languages (default `ita+eng`) |
+| `-l, --lang` | Tesseract languages (default `ita+eng`). With more than one, the PDF is tagged with the one most of the text is in, if that is clear (Italian and English only) |
 | `-j, --jobs` | pages processed in parallel (default: one per core, fewer when free memory is short) |
 | `--pages` | page selection, e.g. `1-3,7` |
 | `--background` | `auto` (default): plain paper is dropped, textured/coloured paper is kept as a low-resolution image; `keep`; `none` |
@@ -139,6 +139,8 @@ it from the file manager onto the window.
   conformance. Options the installed tools cannot perform are greyed out.
   Before starting, a message names any missing program, and OCR asks to
   continue when pages that already contain text would be left as they are.
+  At the end the window shows the size of each file before and after; after
+  *Optimize PDF* it stays open until the result is opened or the window closed.
   Nothing is written to the destination if the run is cancelled.
 
 - **Organize Pages** (Tools menu, `Ctrl+Shift+O`): thumbnails to reorder by

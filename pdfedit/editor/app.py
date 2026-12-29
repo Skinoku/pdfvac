@@ -500,8 +500,7 @@ class MainWindow(QMainWindow):
             return
         job = dialog.job()
         run = RunDialog(job, self.doc, dialog.windowTitle(), self)
-        run.exec()
-        if run.succeeded and run.results and job.open_result:
+        if run.exec() and run.results and job.open_result:
             self.open(run.results[0])
 
     # --- ClearScan -----------------------------------------------------------------------

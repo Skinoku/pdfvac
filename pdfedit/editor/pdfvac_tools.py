@@ -43,6 +43,7 @@ class Job:
     out_file: Path | None
     out_dir: Path | None
     open_result: bool
+    review: bool = False  # stay open to show what was saved, even when the result is to be opened
 
 
 def _pdfs(folder: Path) -> list[Path]:
@@ -76,6 +77,7 @@ class Choice(QButtonGroup):
 class ToolDialog(QDialog):
     title = ""
     suffix = ""
+    review = False
 
     def __init__(self, doc: EditableDocument | None, parent: QWidget | None = None):
         super().__init__(parent)
@@ -212,7 +214,7 @@ class ToolDialog(QDialog):
         elif source:
             out_dir = source if self.source.value() == "folder" else source.parent
         return Job(source, self.options(), self.suffix, out_file, out_dir,
-                   self.open_result.isEnabled() and self.open_result.isChecked())
+                   self.open_result.isEnabled() and self.open_result.isChecked(), self.review)
 
     def problem(self, job: Job) -> str | None:
         kind = self.source.value()
@@ -376,6 +378,7 @@ class OcrDialog(ToolDialog):
 class OptimizeDialog(ToolDialog):
     title = "optimize"
     suffix = "_compressed"
+    review = True
 
     def _build_options(self, left: QVBoxLayout, right: QVBoxLayout) -> None:
         box = self._group(left, "preset")
@@ -392,6 +395,16 @@ class OptimizeDialog(ToolDialog):
         return ["--compress-only", f"--preset={self.preset.value()}", *fonts[self.fonts.value()]]
 
 
+def _size(n: int) -> str:
+    return f"{n / 1e6:.2f} MB" if n >= 1e6 else f"{n / 1e3:.0f} KB"
+
+
+def _change(before: int, after: int) -> str:
+    percent = f"{abs(1 - after / before) * 100:.0f}"
+    return tr("size_larger" if after > before else "size_smaller", before=_size(before), after=_size(after),
+              percent=percent)
+
+
 class RunDialog(QDialog):
     """Runs pdfvac.py on a job; the output reaches its destination only once the run has ended."""
 
@@ -399,6 +412,7 @@ class RunDialog(QDialog):
         super().__init__(parent)
         self.job = job
         self.results: list[Path] = []
+        self._sizes: dict[str, tuple[int, int]] = {}  # of each result's source and of the result
         self.succeeded = False
         self._cancelled = False
         self.setWindowTitle(title)
@@ -421,6 +435,9 @@ class RunDialog(QDialog):
         for name in ("in", "out", "work"):
             (tmp / name).mkdir()
         source = job.source or self._document_source(doc, tmp / "in")
+        files = sorted(_pdfs(source)) if source.is_dir() else [source]
+        # now: the result may replace its own source
+        self._before = {f.stem: f.stat().st_size for f in reversed(files) if f.is_file()}
 
         env = QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONUNBUFFERED", "1")
@@ -444,7 +461,9 @@ class RunDialog(QDialog):
         if doc.path and doc.path.is_file() and not doc.modified:
             return doc.path.absolute()
         src = folder / f"{Path(doc.name).stem}.pdf"
-        src.write_bytes(doc.doc.tobytes(garbage=1))
+        # as saving would write it, so that the sizes compare
+        with pymupdf.open("pdf", doc.doc.tobytes()) as copy:
+            src.write_bytes(copy.tobytes(garbage=3, deflate=True, use_objstms=1))
         return src
 
     def _read(self) -> None:
@@ -476,15 +495,33 @@ class RunDialog(QDialog):
             self._end(tr("save_failed", error=e))
             return
         if code or status != QProcess.ExitStatus.NormalExit:
-            self._end(tr("tool_partial", count=len(self.results)) if self.results else tr("tool_failed"))
+            self._end(tr("tool_partial", count=len(self.results)) + "\n\n" + self._summary() if self.results
+                      else tr("tool_failed"))
             return
         self.succeeded = True
         if not self.results:
             self._end(tr("tool_no_gain"))
         else:
-            self._end(tr("tool_done", names="\n".join(str(r) for r in self.results[:10])))
-            if self.job.open_result:
+            unchanged = [n for n in self._before if n not in self._sizes]
+            names = "\n".join(str(r) for r in self.results[:10]) + ("\n…" if len(self.results) > 10 else "")
+            self._end(tr("tool_done", names=names) + "\n\n" + self._summary(unchanged))
+            if self.job.open_result and self.job.review:
+                self.button.setText(tr("open_the_result"))
+                self.button.clicked.disconnect()
+                self.button.clicked.connect(self.accept)
+            elif self.job.open_result:
                 self.accept()
+
+    def _summary(self, unchanged: list[str] = ()) -> str:
+        """How much each file has changed, and all of them together."""
+        lines = [_change(*sizes) if len(self._before) == 1 else f"{name}: {_change(*sizes)}"
+                 for name, sizes in self._sizes.items()]
+        lines += [f"{name}: {tr('not_smaller')}" for name in unchanged]
+        if len(lines) > 10:
+            lines[10:] = ["…"]
+        if len(self._sizes) > 1:
+            lines.append(tr("size_total", change=_change(*map(sum, zip(*self._sizes.values())))))
+        return "\n".join(lines)
 
     def _deliver(self) -> None:
         for f in sorted(self._out.glob(f"*{self.job.suffix}.pdf")):
@@ -500,6 +537,9 @@ class RunDialog(QDialog):
                 Path(partial).unlink(missing_ok=True)
                 raise
             self.results.append(target)
+            name = f.stem.removesuffix(self.job.suffix)
+            if before := self._before.get(name):
+                self._sizes[name] = before, target.stat().st_size
 
     def _end(self, message: str) -> None:
         self._tmp.cleanup()
