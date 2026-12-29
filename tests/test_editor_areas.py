@@ -106,6 +106,19 @@ def test_handwriting_choice_reaches_the_conversion(win, monkeypatch):
     assert runs == ["text", "image"]
 
 
+def test_fonts_choice_is_remembered_and_reaches_the_conversion(win, monkeypatch):
+    assert ClearScanDialog().fonts.value() == "match"
+    seen = []
+    monkeypatch.setattr(win, "_run_clearscan", lambda areas=None: seen.append(win._fonts))
+    monkeypatch.setattr(ClearScanDialog, "exec", lambda dialog: dialog.fonts.select("recreate") or dialog.accept() or 1)
+    win.clearscan()
+    assert seen == ["recreate"] and ClearScanDialog().fonts.value() == "recreate"
+
+    monkeypatch.setattr("pdfedit.clearscan.convert", lambda src, dst, opts, **kw: seen.append(opts.fonts))
+    editor_app._ClearScanJob(None, None, "eng", "image", "recreate").run()
+    assert seen == ["recreate", "recreate"]
+
+
 def test_losing_the_undo_history_needs_confirmation(win, monkeypatch):
     runs, asked, answer = [], [], editor_app.QMessageBox.StandardButton.No
     monkeypatch.setattr(win, "_run_clearscan", lambda areas=None: runs.append(areas))

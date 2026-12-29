@@ -82,6 +82,15 @@ handwriting_image:
 handwriting_text:
   en: "Convert to Text (OCR)"
   it: "Converti in testo (OCR)"
+group_fonts:
+  en: "Fonts"
+  it: "Font"
+fonts_match:
+  en: "Use Installed Fonts When They Match"
+  it: "Usa i font installati quando corrispondono"
+fonts_recreate:
+  en: "Always Recreate from the Scan"
+  it: "Ricrea sempre dalla scansione"
 clearscan_langs:
   en: "OCR languages (Tesseract codes, e.g. ita+eng):"
   it: "Lingue dell'OCR (codici Tesseract, es. ita+eng):"

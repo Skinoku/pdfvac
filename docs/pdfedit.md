@@ -18,6 +18,7 @@ python -m pdfedit clearscan scan.pdf --background keep   # keep paper texture
 | `--pages` | page selection, e.g. `1-3,7` |
 | `--background` | `auto` (default): plain paper is dropped, textured/coloured paper is kept as a low-resolution image; `keep`; `none` |
 | `--handwriting` | `image` (default): words no font matches, such as handwriting, stay as the scanned image with invisible text on top; `text`: they are OCR'd into real text too |
+| `--fonts` | `match` (default): use the installed fonts, recreating only those that are missing; `recreate`: build every font from the scan, when the wrong installed font gets picked |
 | `--force` | also convert pages that already contain visible text (they are copied unchanged otherwise) |
 | `--no-deskew`, `--no-rotate` | skip deskew / orientation detection |
 
@@ -55,7 +56,9 @@ python -m pdfedit clearscan scan.pdf --background keep   # keep paper texture
 6. **Font recreation**: a font that is not installed is rebuilt from those
    averages as a TrueType font (outlines, spacing), shared by all pages.
    Characters the scan does not contain come from the closest installed font,
-   except accented letters, which reuse the scanned letter.
+   except accented letters, which reuse the scanned letter. With
+   `--fonts recreate` this is done for all printed text, however well an
+   installed font fits.
 7. **Background**: the recognized text is painted out; what remains is either
    nothing (plain paper), separate figure images (JPEG for photos, lossless for
    line art) or a single low-resolution background image. Pale print, pencil and
@@ -74,7 +77,8 @@ stay in the image and get invisible text on top, as Acrobat does with its
 - Light text on dark backgrounds is not recognized as text (it stays in the image).
 - A font is recreated only when the page shows at least 8 different letters of
   it (on rough scans, each at least 3 times); shorter texts use the closest
-  installed font.
+  installed font. `--fonts recreate` has no such minimum, but needs letters
+  that do not touch each other and that the OCR reads with confidence.
 - On rough scans (fax, 1-bit) look-alike fonts cannot always be told apart, and
   ink spread can make regular text look bold.
 - Files from scanners that compress aggressively (JBIG2 layers) can grow.
@@ -130,6 +134,8 @@ it from the file manager onto the window.
   The dialog chooses whether ambiguous text, such as handwriting, is kept as
   image or converted to text. Words kept as image are not part of the editable
   text, so editing the text around them leaves them in place.
+  It also chooses whether to use the installed fonts that match or to always
+  recreate the fonts from the scan, which avoids wrong guesses.
   The dialog can also limit it to parts of the document: *Everything except the
   areas I draw* or *Only the areas I draw*. See [Areas](#areas).
 - **Classic OCR** and **Optimize PDF** (Tools menu) run `pdfvac.py` with the

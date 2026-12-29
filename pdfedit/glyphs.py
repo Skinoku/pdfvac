@@ -278,10 +278,11 @@ def _groups(paragraphs: list[Paragraph]) -> list[_Group]:
 
 
 def identify(paragraphs: list[Paragraph], dark: np.ndarray, catalog: FontCatalog, ranking: list[str],
-             dpi: float) -> list[UnknownFont]:
+             dpi: float, force: bool = False) -> list[UnknownFont]:
     """Checks the word-by-word choices against each font's averaged glyphs: corrects the ones a
-    sibling font fits better and returns the text no installed font fits."""
+    sibling font fits better and returns the text no installed font fits; all printed text with `force`."""
     verdicts: dict[FontFace, tuple[FontFace, float]] = {}
+    rebuilt: dict[FontFace, FontFace] = {}
     unknown: list[UnknownFont] = []
     minor: list[UnknownFont] = []
     groups = [(g, collect(g.lines, dark)) for g in _groups(paragraphs)]
@@ -297,20 +298,27 @@ def identify(paragraphs: list[Paragraph], dark: np.ndarray, catalog: FontCatalog
     rough = page_noise > ROUGH
     known = {face.family for _, _, fit, face, limit in judged if fit.deviation <= limit}
     for g, gs, fit, face, limit in judged:
-        if fit.deviation > limit and rough and known:
+        if fit.deviation > limit and rough and known and not force:
             faces = [catalog.face(fam, b, i) for fam in known for b, i in STYLES if catalog.has_style(fam, b, i)]
             again, reused = min(((deviation(gs, f, (fit.blur,)), f) for f in faces), key=lambda t: _cost(t[0]))
             if again.deviation <= REUSED * limit:
                 fit, face, limit = again, reused, math.inf
         # one-off letters of a rough scan prove nothing
         sure = not rough or sum(sh.count >= 3 for sh in gs.reliable.values()) >= MIN_CHARS
-        if fit.deviation > limit and sure and gs.noise <= MAX_FIT and 0.6 < fit.size < 1.6:
+        if (force or fit.deviation > limit and sure) and gs.noise <= MAX_FIT and 0.6 < fit.size < 1.6:
             unknown.append(_unknown(g, gs, face, fit, catalog))
+            unknown[-1].unmatched = fit.deviation > limit
+            rebuilt.setdefault(g.face, unknown[-1].face)
         else:
             verdicts.setdefault(g.face, (face, fit.size))
             _reassign(g, face, fit.size, dpi)
     for g, gs in unsettled:
-        if verdict := verdicts.get(g.face):
+        if force and gs.reliable and gs.noise <= MAX_FIT:
+            face = rebuilt.get(g.face, g.face)
+            fit = deviation(gs, face)
+            if math.isfinite(fit.deviation):
+                minor.append(UnknownFont(face, gs, g.lines, size=fit.size, blur=fit.blur, forced=True))
+        elif verdict := verdicts.get(g.face):
             _reassign(g, *verdict, dpi)
         elif gs.shapes:
             minor.append(UnknownFont(g.face, gs, g.lines, limit=deviation(gs, g.face).deviation))
@@ -325,7 +333,7 @@ def _unknown(g: _Group, gs: GlyphSet, face: FontFace, fit: Fit, catalog: FontCat
             face, fit = other, other_fit
     for ch, sh in list(gs.shapes.items()):  # misread characters no other occurrence outvotes
         if sh.count < 3 and ch.isalnum() \
-                and deviation(GlyphSet({ch: sh}), face, (fit.blur,)).deviation > ODD * fit.deviation:
+                and deviation(GlyphSet({ch: sh}), face, (fit.blur,)).deviation > ODD * max(fit.deviation, UNKNOWN):
             del gs.shapes[ch]
     return UnknownFont(face, gs, g.lines, size=fit.size, blur=fit.blur)
 

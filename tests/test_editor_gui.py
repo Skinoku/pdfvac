@@ -271,7 +271,7 @@ def test_clearscan_button_is_plain(win):
 
 def _run_clearscan(win, app, monkeypatch, convert):
     monkeypatch.setattr(clearscan, "convert", convert)
-    win._lang, win._rest, win._handwriting = "eng", "keep", "image"
+    win._lang, win._rest, win._handwriting, win._fonts = "eng", "keep", "image", "match"
     win._run_clearscan()
     deadline = time.monotonic() + 20
     while win._job and time.monotonic() < deadline:

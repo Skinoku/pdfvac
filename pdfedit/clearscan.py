@@ -33,6 +33,7 @@ class Options:
     lang: str = "ita+eng"
     background: str = "auto"  # auto | keep | none
     handwriting: str = "image"  # image: words no font matches stay as scanned | text: all become text
+    fonts: str = "match"  # match: installed fonts, recreating those that are missing | recreate: always from the scan
     suspect_conf: float = 40.0
     suspect_distance: float = 0.7
     deskew: bool = True
@@ -331,9 +332,9 @@ def _build(rec: _Recognized, dpi: float, opts: Options) -> PageLayout:
                 if (s := match.measure(w, dark, ink, ln.box)) is not None:
                     samples[id(w)] = s
     ranking = match.assign(paragraphs, samples, catalog, dpi)
-    page.unknown = glyphs.identify(paragraphs, dark, catalog, ranking, dpi)
+    page.unknown = glyphs.identify(paragraphs, dark, catalog, ranking, dpi, opts.fonts == "recreate")
     # their glyphs repeat like type does: printed text, however far from every installed font
-    printed = {wid for u in page.unknown if u.limit is None for wid, fit in u.glyphs.fit.items() if fit <= glyphs.MAX_FIT}
+    printed = {wid for u in page.unknown if u.unmatched for wid, fit in u.glyphs.fit.items() if fit <= glyphs.MAX_FIT}
 
     sizes = [ln.size_px for p in paragraphs for ln in p.lines if ln.size_px > 0
              for w in ln.words if w.conf >= 80 for c in w.text if c.isalnum()]

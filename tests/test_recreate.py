@@ -14,7 +14,7 @@ from pdfedit.fonts import FontCatalog, metrics
 from pdfedit.match import canon
 
 from .conftest import needs_tesseract
-from .synth import BODY, BODY2, _wrap, scan
+from .synth import BODY, BODY2, _wrap, make_born_digital, scan
 
 DISTINCTIVE = ("Comic Sans MS", "Rockwell", "Garamond", "Georgia", "DejaVu Serif")
 
@@ -92,3 +92,16 @@ def test_a_font_name_is_not_a_path(converted):
     font.save(buf)
     made = recreate.load_face(buf.getvalue())
     assert Path(made.path).parent == recreate._session_dir() and made.ps == "../../escaped"
+
+
+@needs_tesseract("eng")
+def test_installed_fonts_can_be_ignored(tmp_path):
+    pdf, truth = make_born_digital()
+    (tmp_path / "scan.pdf").write_bytes(scan(pdf))
+    stats = convert(tmp_path / "scan.pdf", tmp_path / "out.pdf", Options(lang="eng", jobs=1, fonts="recreate"))
+    doc = pymupdf.open(tmp_path / "out.pdf")
+    fonts = {f[3] for f in doc[0].get_fonts()}
+    assert fonts and all(name.startswith(recreate.PREFIX) for name in fonts)  # short texts included
+    assert stats["recreated"] == len(fonts)
+    words = doc[0].get_text().split()
+    assert sum(w in words for w in truth.words) >= 0.95 * len(truth.words)

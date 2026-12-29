@@ -28,17 +28,18 @@ class _ClearScanJob(QObject):
     progress = Signal(int, int)
     finished = Signal(object, object)  # stats, error
 
-    def __init__(self, src: Path, dst: Path, lang: str, handwriting: str, areas: list[PageAreas] | None = None,
-                 rest: str = "keep"):
+    def __init__(self, src: Path, dst: Path, lang: str, handwriting: str, fonts: str,
+                 areas: list[PageAreas] | None = None, rest: str = "keep"):
         super().__init__()
         self.src, self.dst, self.lang, self.handwriting = src, dst, lang, handwriting
-        self.areas, self.rest = areas, rest
+        self.fonts, self.areas, self.rest = fonts, areas, rest
         self.cancelled = False
 
     def run(self) -> None:
         from ..clearscan import Cancelled, Options, convert
         try:
-            stats = convert(self.src, self.dst, Options(lang=self.lang, handwriting=self.handwriting),
+            opts = Options(lang=self.lang, handwriting=self.handwriting, fonts=self.fonts)
+            stats = convert(self.src, self.dst, opts,
                             progress=self.progress.emit, areas=self.areas, rest=self.rest,
                             cancelled=lambda: self.cancelled)
             self.finished.emit(stats, None)
@@ -512,7 +513,7 @@ class MainWindow(QMainWindow):
         if not dialog.exec() or not self._confirm_history_loss():
             return
         self._lang, self._rest = dialog.lang.text().strip(), dialog.rest.value()
-        self._handwriting = dialog.handwriting.value()
+        self._handwriting, self._fonts = dialog.handwriting.value(), dialog.fonts.value()
         scope = dialog.scope.value()
         if scope == "whole":
             self._run_clearscan()
@@ -554,7 +555,7 @@ class MainWindow(QMainWindow):
         self._progress.setWindowModality(Qt.WindowModality.WindowModal)
         self._progress.setMinimumDuration(0)
         self._progress.setAutoReset(False)  # the document is still to be written after the last page
-        self._job = _ClearScanJob(src, dst, self._lang, self._handwriting, areas, self._rest)
+        self._job = _ClearScanJob(src, dst, self._lang, self._handwriting, self._fonts, areas, self._rest)
         self._thread = QThread(self)
         self._job.moveToThread(self._thread)
         self._thread.started.connect(self._job.run)

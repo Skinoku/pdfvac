@@ -390,20 +390,31 @@ def _merge(into: GlyphSet, other: GlyphSet, k: float) -> None:
     into.steps += [(a, b, d / k) for a, b, d in other.steps]
 
 
+def _namesake(u: UnknownFont, clusters: list[_Cluster]) -> tuple[float, _Cluster] | None:
+    """The font looking like the same installed one, and u's size in it, for text with too few letters to compare."""
+    for c in clusters:
+        if c.lead.face == u.face and sum(ch.isalnum() for ch in u.glyphs.shapes.keys() & c.glyphs.shapes.keys()) < 2:
+            return u.size / c.lead.size, c
+    return None
+
+
 def recreate(layouts: list[PageLayout], check: Callable[[], None] = lambda: None) -> list[FontFace]:
     """Turns the pages' unidentified fonts into real ones, sharing each font across pages.
 
     `check` is called between the steps, and may raise to stop."""
     clusters: list[_Cluster] = []
     unknown = sorted((u for p in layouts for u in p.unknown),
-                     key=lambda u: (u.limit is not None, -sum(s.count for s in u.glyphs.shapes.values())))
+                     key=lambda u: (u.limit is not None or u.forced, -sum(s.count for s in u.glyphs.shapes.values())))
     for u in unknown:
         check()
+        if u.forced and all(w.suspect for _, ws in u.lines for w in ws):
+            continue
         # by shape alone: against a wrong family, bold and italic were guesses
-        options = [(*set_distance(u.glyphs, c.glyphs, 5 if u.limit is None else 2), c) for c in clusters]
+        options = [(*set_distance(u.glyphs, c.glyphs, 2 if u.forced or u.limit is not None else 5), c) for c in clusters]
         options = [o for o in options if o[0] < min(SAME_FONT, u.limit or SAME_FONT)]
-        if options:
-            _, k, c = min(options, key=lambda o: o[0])
+        found = min(options, key=lambda o: o[0])[1:] if options else _namesake(u, clusters) if u.forced else None
+        if found:
+            k, c = found
             _merge(c.glyphs, u.glyphs, k)
             c.members.append(u)
             words = {id(w) for _, ws in u.lines for w in ws}
