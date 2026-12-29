@@ -1,0 +1,138 @@
+import io
+import time
+
+import pymupdf
+import pytest
+
+from pdfedit import clearscan
+from pdfedit.clearscan import Cancelled, Options, convert
+
+from .conftest import needs_families, needs_tesseract
+from .synth import evaluate, make_born_digital, make_mixed, scan
+
+
+def _run(tmp_path, pdf, lang, **scan_args):
+    src = tmp_path / "scan.pdf"
+    src.write_bytes(scan(pdf, **scan_args))
+    out = tmp_path / "out.pdf"
+    stats = convert(src, out, Options(lang=lang, jobs=1))
+    assert stats == {"converted": 1, "copied": 0, "recreated": 0}
+    return src, out
+
+
+def _assert_no_page_image(out):
+    page = pymupdf.open(out)[0]
+    for info in page.get_image_info():
+        assert pymupdf.Rect(info["bbox"]).get_area() < 0.5 * page.rect.get_area()
+
+
+@needs_tesseract("eng")
+def test_single_column(tmp_path):
+    pdf, truth = make_born_digital()
+    src, out = _run(tmp_path, pdf, "eng")
+    s = evaluate(str(out), truth, pdf)
+    assert s.words >= 0.98 and s.family >= 0.98 and s.style >= 0.95 and s.size >= 0.95, s
+    assert s.pixel_diff < 3, s
+    _assert_no_page_image(out)
+    assert out.stat().st_size < src.stat().st_size / 5
+
+
+@needs_families("Georgia", "Calibri")
+@needs_tesseract("ita", "eng")
+def test_columns_table_low_resolution(tmp_path):
+    pdf, truth = make_mixed()
+    src, out = _run(tmp_path, pdf, "ita+eng", dpi=200, angle=-1.2, noise=8, seed=3)
+    s = evaluate(str(out), truth, pdf)
+    assert s.words >= 0.97 and s.family >= 0.95 and s.style >= 0.95 and s.size >= 0.95, s
+    assert s.pixel_diff < 4, s
+    _assert_no_page_image(out)
+    text = pymupdf.open(out)[0].get_text()
+    assert text.index("difficili") < text.index("Each column")  # left column first
+    assert len(pymupdf.open(out)[0].get_drawings()) == 6  # table rules + underline as vectors
+
+
+def test_sideways_fragments_trigger_orientation_check():
+    from pdfedit.clearscan import _looks_unreadable
+    from pdfedit.model import Line, Paragraph, Word
+
+    def para(texts, conf):
+        words = [Word(t, (0, 0, 1, 1), conf) for t in texts]
+        return [Paragraph([Line(words, (0, 0, 1, 1))], (0, 0, 1, 1))]
+
+    # confident fragments, as Tesseract reads a page turned 90 degrees with several languages loaded
+    assert _looks_unreadable(para(["=", "2", ">", "JO", "uos19d", "[}", "auL", "o}", "_", "Q"] * 3, 75))
+    assert not _looks_unreadable(para("The quick brown fox jumps over the lazy dog".split(), 90))
+    assert not _looks_unreadable(para("Voce 2025 2026 Ricavi 1.204 1.388 Costi 980".split(), 90))
+
+
+def test_page_is_turned_only_when_that_clearly_reads_better(monkeypatch):
+    import numpy as np
+
+    from pdfedit import clearscan
+    from pdfedit.model import Line, Paragraph, Word
+
+    good = [0, 0, 0, 0]
+
+    def fake(gray, *args):
+        turns = next(t for t in range(4) if np.rot90(gray, t)[0, 0] == 0)
+        words = [Word("certify", (0, 0, 70, 20), 100)] * good[turns] + [Word("sideways", (0, 0, 20, 80), 100)] * 50
+        return [Paragraph([Line(words, (0, 0, 1, 1))], (0, 0, 1, 1))]
+
+    monkeypatch.setattr(clearscan.ocr, "recognize", fake)
+    page = np.full((400, 300, 3), 255, np.uint8)
+    page[:40, :40] = 0
+    monkeypatch.setattr(clearscan.imaging, "background", lambda gray, dpi: np.full_like(gray, 255))
+    for good, turns in (([1, 0, 0, 20], 3), ([10, 0, 11, 0], 0), ([0, 2, 0, 0], 0)):
+        assert clearscan._turns(page, 300, Options()) == turns
+
+
+def test_handwriting_mode_decides_what_stays_an_image():
+    from pdfedit.clearscan import _is_suspect
+    from pdfedit.fonts import FontCatalog
+    from pdfedit.model import Word
+
+    face = FontCatalog.system().face(FontCatalog.system().families[0], False, False)
+    scrawl = Word("CORGIAT", (0, 0, 1, 1), 12, face=face)  # Tesseract's confidence on handwriting
+    assert _is_suspect(scrawl, object(), 40, Options(handwriting="image"))
+    assert not _is_suspect(scrawl, object(), 40, Options(handwriting="text"))
+    unmatched = Word("CORGIAT", (0, 0, 1, 1), 12)
+    assert _is_suspect(unmatched, object(), 40, Options(handwriting="text"))  # no font to draw it with
+
+
+@needs_tesseract("eng")
+def test_cancelling_stops_the_workers_at_once(tmp_path):
+    src = tmp_path / "scan.pdf"
+    src.write_bytes(scan(make_born_digital()[0]))
+    asked = time.monotonic() + 1
+    with pytest.raises(Cancelled):
+        convert(src, tmp_path / "out.pdf", Options(lang="eng"), cancelled=lambda: time.monotonic() > asked)
+    assert time.monotonic() - asked < 3
+    assert not (tmp_path / "out.pdf").exists()
+
+
+def test_workers_are_limited_by_free_memory(monkeypatch):
+    monkeypatch.setattr(clearscan.os, "cpu_count", lambda: 8)
+    monkeypatch.setattr("builtins.open", lambda *a: io.StringIO(f"MemAvailable: {free * 1024} kB\n"))
+    for free, jobs in ((100, 1), (3 * clearscan.PAGE_MEMORY, 3), (10 ** 6, 8)):
+        assert clearscan._default_jobs(20) == jobs
+    assert clearscan._default_jobs(2) == 2
+
+
+@pytest.mark.parametrize("step", ["recreate", "save"])
+def test_cancelling_after_the_last_page_writes_nothing(tmp_path, monkeypatch, step):
+    src, out = tmp_path / "s.pdf", tmp_path / "o.pdf"
+    doc = pymupdf.open()
+    doc.new_page()
+    doc.save(src)
+    stop = []
+    real = getattr(clearscan.recreate, "recreate") if step == "recreate" else clearscan.PdfBuilder.save
+
+    def late(*args):
+        stop.append(True)
+        return real(*args)
+    monkeypatch.setattr(*((clearscan.recreate, "recreate") if step == "recreate" else (clearscan.PdfBuilder, "save")), late)
+    monkeypatch.setattr(clearscan.ocr, "check_tesseract", lambda lang: None)
+    monkeypatch.setattr(clearscan, "_parallel", lambda tasks, *a: ((t[1], None, 0, 0, 0) for t in tasks))
+    with pytest.raises(Cancelled):
+        convert(src, out, Options(), cancelled=lambda: bool(stop))
+    assert not out.exists()
