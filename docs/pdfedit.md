@@ -171,8 +171,9 @@ copy or move it.
 Moving and cutting leave fills that extend beyond the area on every side, such as
 the shading of a table.
 
-Lines only partly inside the area, and images in unusual formats, are clipped, not
-erased, so the hidden part stays in the file: do not use this to redact. Annotations and form fields are not affected.
+Lines and form XObjects left nested (layers, blended groups) that are only partly inside
+the area, and images in unusual formats, are clipped, not erased, so the hidden part stays
+in the file: do not use this to redact. Annotations and form fields are not affected.
 
 The UI follows the system language (English or Italian). `PDFEDIT_LANG=en`
 overrides it. Strings live in `pdfedit/editor/locale.yml`.
