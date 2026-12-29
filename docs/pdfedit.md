@@ -93,10 +93,9 @@ current user; the entry points at this checkout, so run it again after moving
 the folder.
 
 The launcher installs missing Python packages (`requirements-pdfedit.txt`)
-into `ocrmypdf/` if that venv exists, otherwise into `.venv/`
-(`PDFEDIT_VENV` overrides). It warns, without installing, when Tesseract or
-fontconfig is missing. `python -m pdfedit edit [file.pdf]` works too inside
-a prepared venv.
+into `venv/`, created on first run (`PDFEDIT_VENV` overrides). It warns,
+without installing, when Tesseract or fontconfig is missing.
+`python -m pdfedit edit [file.pdf]` works too inside a prepared venv.
 
 A PySide6 editor for born-digital PDFs and ClearScan output. Images
 (PNG, JPEG, TIFF) open as one-page PDFs. A file can also be opened by dropping

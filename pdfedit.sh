@@ -3,17 +3,11 @@
 #   ./pdfedit.sh [file.pdf]             open the editor
 #   ./pdfedit.sh clearscan file.pdf ... run ClearScan from the command line
 #   ./pdfedit.sh install                add pdfedit and its icons to the application menu
-# PDFEDIT_VENV selects the virtualenv (default: ./ocrmypdf if present, else ./.venv).
+# PDFEDIT_VENV selects the virtualenv (default: ./venv).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [[ -n "${PDFEDIT_VENV:-}" ]]; then
-    venv="$PDFEDIT_VENV"
-elif [[ -x "$root/ocrmypdf/bin/python" ]]; then
-    venv="$root/ocrmypdf"  # the venv pdfvac already uses
-else
-    venv="$root/.venv"
-fi
+venv="${PDFEDIT_VENV:-$root/venv}"
 py="$venv/bin/python"
 
 if [[ ! -x "$py" ]]; then
