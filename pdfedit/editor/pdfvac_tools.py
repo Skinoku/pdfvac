@@ -19,6 +19,7 @@ from .document import EditableDocument
 from .i18n import tr
 
 SCRIPT = Path(__file__).resolve().parents[2] / "pdfvac.py"
+OWN_SUFFIXES = ("_ocr", "_compressed", "_compresso")  # pdfvac.py skips these in a folder
 
 
 def remove_background_supported() -> bool:
@@ -224,7 +225,8 @@ class ToolDialog(QDialog):
             if job.source is None:
                 stems = [Path(self.doc.name).stem]
             elif job.source.is_dir():
-                stems = [f.stem for f in job.source.iterdir() if f.suffix in (".pdf", ".PDF")]
+                stems = [f.stem for f in job.source.iterdir()
+                         if f.suffix.lower() == ".pdf" and not f.stem.endswith(OWN_SUFFIXES)]
             else:
                 stems = [job.source.stem]
             targets = [job.out_dir / f"{s}{job.suffix}.pdf" for s in stems]
@@ -325,7 +327,7 @@ class OcrDialog(ToolDialog):
 
 class OptimizeDialog(ToolDialog):
     title = "optimize"
-    suffix = "_compresso"
+    suffix = "_compressed"
 
     def _build_options(self, left: QVBoxLayout, right: QVBoxLayout) -> None:
         box = self._group(left, "preset")
@@ -335,8 +337,8 @@ class OptimizeDialog(ToolDialog):
         self.fonts = Choice(self, box, "fonts", ["keep", "dedup", "shrink"])
 
     def options(self) -> list[str]:
-        fonts = {"keep": [], "dedup": ["--dedup-font"], "shrink": ["--font-aggressivo"]}
-        return ["--solo-compressione", f"--preset={self.preset.value()}", *fonts[self.fonts.value()]]
+        fonts = {"keep": [], "dedup": ["--dedup-font"], "shrink": ["--shrink-fonts"]}
+        return ["--compress-only", f"--preset={self.preset.value()}", *fonts[self.fonts.value()]]
 
 
 class RunDialog(QDialog):

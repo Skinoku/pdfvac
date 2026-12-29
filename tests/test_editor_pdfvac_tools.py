@@ -82,12 +82,12 @@ def test_unavailable_options_are_disabled(monkeypatch):
     assert not d.clean.isEnabled() and not d.remove_background.isEnabled()
 
 
-@pytest.mark.parametrize("fonts, flags", [("keep", []), ("dedup", ["--dedup-font"]), ("shrink", ["--font-aggressivo"])])
+@pytest.mark.parametrize("fonts, flags", [("keep", []), ("dedup", ["--dedup-font"]), ("shrink", ["--shrink-fonts"])])
 def test_optimize_options(fonts, flags):
     d = tools.OptimizeDialog(None)
     d.preset.select("printer")
     d.fonts.select(fonts)
-    assert d.options() == ["--solo-compressione", "--preset=printer", *flags]
+    assert d.options() == ["--compress-only", "--preset=printer", *flags]
 
 
 def test_folder_source_restricts_output(tmp_path, pdf):
@@ -102,9 +102,18 @@ def test_folder_source_restricts_output(tmp_path, pdf):
     assert job.out_dir == tmp_path and not job.open_result
 
 
+def test_outputs_of_earlier_runs_are_not_expected_again(tmp_path):
+    for name in ("a.Pdf", "a_ocr.pdf", "a_ocr_ocr.pdf", "b_compresso.pdf", "b_compresso_ocr.pdf"):
+        (tmp_path / name).touch()
+    d = tools.OcrDialog(None)
+    d.source.select("folder")
+    d.source_path.setText(str(tmp_path))
+    assert d._existing_targets(d.job()) == [tmp_path / "a_ocr.pdf"]
+
+
 def test_existing_output_needs_confirmation(tmp_path, monkeypatch):
     (tmp_path / "a.pdf").touch()
-    (tmp_path / "a_compresso.pdf").touch()
+    (tmp_path / "a_compressed.pdf").touch()
     d = tools.OptimizeDialog(None)
     d.source_path.setText(str(tmp_path / "a.pdf"))
     answers = [QtWidgets.QMessageBox.StandardButton.No, QtWidgets.QMessageBox.StandardButton.Yes]
@@ -118,7 +127,7 @@ def test_existing_output_needs_confirmation(tmp_path, monkeypatch):
 @needs_gs
 def test_optimize_open_document_to_file(tmp_path, pdf):
     out = tmp_path / "small.pdf"
-    job = tools.Job(None, ["--solo-compressione"], "_compresso", out, None, False)
+    job = tools.Job(None, ["--compress-only"], "_compressed", out, None, False)
     run = _run(job, EditableDocument(pdf, name="t.pdf"))
     assert run.succeeded, run.log.toPlainText()
     assert run.results == [out] and list(tmp_path.iterdir()) == [out]
@@ -128,7 +137,7 @@ def test_optimize_open_document_to_file(tmp_path, pdf):
 @needs_gs
 def test_failure_is_reported(tmp_path):
     (tmp_path / "bad.pdf").write_text("not a pdf")
-    run = _run(tools.Job(tmp_path / "bad.pdf", ["--solo-compressione"], "_compresso", None, tmp_path, True))
+    run = _run(tools.Job(tmp_path / "bad.pdf", ["--compress-only"], "_compressed", None, tmp_path, True))
     assert not run.succeeded and not run.results
     assert run.log.toPlainText()
 
@@ -221,5 +230,5 @@ def test_menu_action_opens_the_result(tmp_path, pdf, monkeypatch):
     win.open(tmp_path / "a.pdf")
     monkeypatch.setattr(tools.OptimizeDialog, "exec", lambda self: True)
     win.a_optimize.trigger()
-    assert win.doc.path == tmp_path / "a_compresso.pdf"
+    assert win.doc.path == tmp_path / "a_compressed.pdf"
     win.close()
