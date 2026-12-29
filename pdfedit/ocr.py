@@ -241,12 +241,16 @@ def refine(paragraphs: list[Paragraph], gray: np.ndarray, lang: str, dpi: float,
     for ln, w in bad:
         ln.words.remove(w)
     all_lines = [ln for p in paragraphs for ln in p.lines]
-    for w in found:
+    placed: list[tuple[Word, Line]] = []
+    for w in sorted(found, key=lambda w: -w.conf):
         if any(_iou(w.box, b) > 0.3 for b, _ in good_boxes):
             continue  # already read correctly as part of another line
-        target = max(all_lines, key=lambda ln: _v_overlap(w.box, ln.box) - 1e-6 * abs(w.box[0] - ln.box[0]))
-        if _v_overlap(w.box, target.box) <= 0:
+        target = _line_at(w.box, all_lines)
+        if target is None:
             continue
+        if any(ln is target and _iou(w.box, o.box) > 0.3 for o, ln in placed):
+            continue  # the padded crops of close words overlap
+        placed.append((w, target))
         target.words.append(w)
         target.words.sort(key=lambda x: x.box[0])
     for ln, w in bad:
@@ -259,6 +263,16 @@ def refine(paragraphs: list[Paragraph], gray: np.ndarray, lang: str, dpi: float,
         for ln in p.lines:
             ln.box = (min(w.box[0] for w in ln.words), ln.box[1], max(w.box[2] for w in ln.words), ln.box[3])
     paragraphs[:] = [p for p in paragraphs if p.lines]
+
+
+def _line_at(box, lines: list[Line]) -> Line | None:
+    """The line a word belongs to: of those at its height, the nearest sideways, as columns are often aligned."""
+    best = max((_v_overlap(box, ln.box) for ln in lines), default=0)
+    if best <= 0:
+        return None
+    return min((ln for ln in lines if _v_overlap(box, ln.box) >= 0.8 * best),
+               key=lambda ln: (max(0, ln.box[0] - box[2], box[0] - ln.box[2]), -_v_overlap(box, ln.box),
+                               abs(box[0] - ln.box[0])))
 
 
 def _iou(a, b) -> float:

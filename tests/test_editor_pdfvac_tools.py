@@ -2,6 +2,7 @@ import os
 import shutil
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
@@ -146,6 +147,32 @@ def test_ocr_makes_a_scan_searchable(tmp_path, pdf):
         assert len(result[0].get_text().split()) > 20
 
 
+@pytest.mark.parametrize("ending, content", [("pass", b"new"), ("os.kill(os.getpid(), 9)", b"old")])
+def test_an_existing_file_is_only_replaced_by_a_complete_one(tmp_path, monkeypatch, ending, content):
+    script = tmp_path / "fake.py"
+    script.write_text(f"""
+import os, pathlib, sys, types
+sys.path.insert(0, {str(Path(tools.SCRIPT).parent)!r})
+import pdfvac
+def ocr(src, dst, **options):
+    pathlib.Path(dst).write_bytes(b"new")
+    {ending}
+class Never(Exception): pass
+errors = types.SimpleNamespace(PriorOcrFoundError=Never, ExitCodeException=Never)
+pdfvac.ocrmypdf = types.SimpleNamespace(ocr=ocr, exceptions=errors)
+pdfvac.check_tools = lambda *a: None
+pdfvac.main()
+""")
+    monkeypatch.setattr(tools, "SCRIPT", script)
+    (tmp_path / "a.pdf").write_bytes(b"source")
+    out = tmp_path / "out.pdf"
+    out.write_bytes(b"old")
+    out.chmod(0o600)
+    run = _run(tools.Job(tmp_path / "a.pdf", [], "_ocr", out, None, False))
+    assert run.succeeded == (content == b"new"), run.log.toPlainText()
+    assert out.read_bytes() == content and out.stat().st_mode & 0o777 == 0o600
+
+
 def _alive(pid):
     try:
         os.kill(pid, 0)
@@ -156,6 +183,7 @@ def _alive(pid):
     return not state.strip().startswith("Z")
 
 
+@pytest.mark.skipif(not shutil.which("ps"), reason="needs ps")
 def test_cancel_leaves_nothing_behind(tmp_path, pdf, monkeypatch):
     script = tmp_path / "slow.py"
     script.write_text("import subprocess, sys, time\n"

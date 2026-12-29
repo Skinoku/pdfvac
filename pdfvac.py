@@ -63,10 +63,10 @@ NOTE
       creato alcun file e lo script lo segnala.
 """
 import argparse
-import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 try:
@@ -87,6 +87,19 @@ def check_tools(clean: bool, lossy: bool) -> None:
               "il file risultera' piu' grande.", file=sys.stderr)
     if not shutil.which("pngquant"):
         print("[avviso] pngquant non trovato: ottimizzazione PNG ridotta.", file=sys.stderr)
+
+
+def _staging(dst: Path) -> tempfile.TemporaryDirectory:
+    """A private folder on the same file system as `dst`, so finished files can be moved into place."""
+    return tempfile.TemporaryDirectory(prefix=".pdfvac-", dir=dst.resolve().parent)
+
+
+def _publish(done: Path, dst: Path) -> None:
+    """Moves a finished file to its place, keeping the permissions of the one it replaces."""
+    dst = dst.resolve()
+    if dst.exists():
+        shutil.copymode(dst, done)
+    done.replace(dst)
 
 
 def process(src: Path, dst: Path, args) -> bool:
@@ -116,17 +129,20 @@ def process(src: Path, dst: Path, args) -> bool:
             opts[k] = False
 
     print(f"\n>>> {src.name}")
+    # under its final name only once complete: the editor delivers what it finds, even after a crash
     try:
-        ocrmypdf.ocr(src, dst, **opts)
+        with _staging(dst) as folder:
+            partial = Path(folder, "ocr.pdf")
+            ocrmypdf.ocr(src, partial, **opts)
+            if args.gs:
+                gs_pass(partial)
+            _publish(partial, dst)
     except ocrmypdf.exceptions.PriorOcrFoundError:
         print("    Testo gia' presente: usa --redo-ocr o --force-ocr.", file=sys.stderr)
         return False
     except ocrmypdf.exceptions.ExitCodeException as e:
         print(f"    Errore OCR: {e}", file=sys.stderr)
         return False
-
-    if args.gs:
-        gs_pass(dst)
 
     before, after = src.stat().st_size, dst.stat().st_size
     print(f"    {before/1e6:.2f} MB -> {after/1e6:.2f} MB ({(1 - after/before)*100:+.0f}% spazio)")
@@ -236,7 +252,6 @@ def verify_same(a: Path, b: Path, tol: float = 0.10) -> bool:
     """Controlli di sicurezza sul file ridotto: testo estratto identico, nessun errore di poppler
     nel rendering e quantita' d'inchiostro per pagina simile (tol = 10%). Togliere l'hinting
     cambia leggermente l'antialiasing, quindi un confronto pixel per pixel sarebbe troppo severo."""
-    import tempfile
     if shutil.which("pdftotext"):
         ta = subprocess.run(["pdftotext", str(a), "-"], capture_output=True, text=True).stdout.split()
         tb = subprocess.run(["pdftotext", str(b), "-"], capture_output=True, text=True).stdout.split()
@@ -299,10 +314,6 @@ def font_pass(path: Path, aggressive: bool) -> None:
     tmp.replace(path)
 
 
-def _gs_output(final: Path) -> Path:
-    return final.resolve().with_name(f".pdfvac-{os.getpid()}.tmp.pdf")
-
-
 def _run_gs(src: Path, dst: Path, preset: str) -> None:
     # a bare name, from its folder: Ghostscript reads a % in the output path as a page number
     subprocess.run(["gs", "-sDEVICE=pdfwrite", "-dCompatibilityLevel=1.6", f"-dPDFSETTINGS=/{preset}",
@@ -313,38 +324,35 @@ def _run_gs(src: Path, dst: Path, preset: str) -> None:
 def compress_only(src: Path, dst: Path, preset: str, dedup: bool = False, aggressive: bool = False) -> bool:
     """Solo Ghostscript (riscrive PDF e font). Tiene il risultato solo se e' piu' piccolo."""
     print(f"\n>>> {src.name}")
-    tmp = _gs_output(dst)
-    try:
-        _run_gs(src, tmp, preset)
-    except subprocess.CalledProcessError as e:
-        print(f"    Errore Ghostscript: {e}", file=sys.stderr)
-        tmp.unlink(missing_ok=True)
-        return False
-    if dedup or aggressive:
-        font_pass(tmp, aggressive)
-    before, after = src.stat().st_size, tmp.stat().st_size
-    if after >= before:
-        tmp.unlink()
-        print(f"    Nessun guadagno ({before/1e3:.0f} KB): file non creato.")
-        return True
-    tmp.replace(dst)
+    with _staging(dst) as folder:
+        tmp = Path(folder, "gs.pdf")
+        try:
+            _run_gs(src, tmp, preset)
+        except subprocess.CalledProcessError as e:
+            print(f"    Errore Ghostscript: {e}", file=sys.stderr)
+            return False
+        if dedup or aggressive:
+            font_pass(tmp, aggressive)
+        before, after = src.stat().st_size, tmp.stat().st_size
+        if after >= before:
+            print(f"    Nessun guadagno ({before/1e3:.0f} KB): file non creato.")
+            return True
+        _publish(tmp, dst)
     print(f"    {before/1e3:.0f} KB -> {after/1e3:.0f} KB ({(1 - after/before)*100:.0f}% in meno)")
     return True
 
 
 def gs_pass(pdf: Path) -> None:
     """Passata aggiuntiva Ghostscript; sostituisce il file solo se diventa piu' piccolo."""
-    tmp = _gs_output(pdf)
-    try:
-        _run_gs(pdf, tmp, "printer")
-    except subprocess.CalledProcessError as e:
-        print(f"    [warning] Ghostscript pass skipped: {e}", file=sys.stderr)
-        tmp.unlink(missing_ok=True)
-        return
-    if tmp.stat().st_size < pdf.stat().st_size:
-        tmp.replace(pdf)
-    else:
-        tmp.unlink()
+    with _staging(pdf) as folder:
+        tmp = Path(folder, "gs.pdf")
+        try:
+            _run_gs(pdf, tmp, "printer")
+        except subprocess.CalledProcessError as e:
+            print(f"    [warning] Ghostscript pass skipped: {e}", file=sys.stderr)
+            return
+        if tmp.stat().st_size < pdf.stat().st_size:
+            tmp.replace(pdf)
 
 
 def main() -> None:

@@ -69,6 +69,18 @@ def test_thumbnails_are_drawn_and_follow_rotation(org, app):
     assert not org.ok.isEnabled()
 
 
+def test_thumbnails_out_of_the_cache_leave_the_list_too(org, monkeypatch):
+    def drawn(i):
+        return org.list.item(i).icon().pixmap(module.THUMB).toImage().pixelColor(20, 20).alpha() > 0
+
+    assert all(map(drawn, range(5)))
+    monkeypatch.setattr(module, "CACHED", 2)
+    org._thumbs.popitem()
+    org._draw_next()
+    assert [drawn(i) for i in range(5)] == [(r.source, r.page, r.size) in org._thumbs for r in org.arrangement.pages]
+    assert len(org._thumbs) == 2
+
+
 def test_dragging_reorders(org):
     org._select([0, 1])
     r = org.list.visualItemRect(org.list.item(3))
