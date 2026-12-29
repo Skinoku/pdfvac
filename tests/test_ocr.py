@@ -92,6 +92,14 @@ def test_words_read_twice_by_overlapping_crops_are_kept_once(monkeypatch):
     assert [w.text for w in line.words] == ["l", "i"]
 
 
+def test_overlapping_words_of_different_lines_are_both_kept(monkeypatch):
+    boxes = [(100, 100, 200, 130), (100, 115, 200, 145)]
+    lines = [Line([Word("?", b, 10)], b) for b in boxes]
+    monkeypatch.setattr(ocr, "_reread", lambda *a: [Word("upper", boxes[0], 96), Word("lower", boxes[1], 94)])
+    ocr.refine([Paragraph(lines, (100, 100, 200, 145))], np.zeros((300, 300), np.uint8), "eng", 300)
+    assert [[w.text for w in ln.words] for ln in lines] == [["upper"], ["lower"]]
+
+
 @pytest.mark.parametrize("top", [0, 2])
 def test_a_word_read_again_stays_in_its_column(monkeypatch, top):
     box = (300, 0, 400, 30)

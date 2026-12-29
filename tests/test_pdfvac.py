@@ -2,6 +2,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pymupdf
 import pytest
@@ -52,6 +53,28 @@ def test_failed_ghostscript_pass_keeps_the_file(tmp_path, capsys):
     pdfvac.gs_pass(path)
     assert path.read_text() == "not a PDF" and [p.name for p in tmp_path.iterdir()] == ["bad.pdf"]
     assert "skipped" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions")
+def test_unfinished_output_is_private_and_not_taken_as_input(tmp_path, monkeypatch):
+    src, dst = tmp_path / "a.pdf", tmp_path / "a_ocr.pdf"
+    src.write_text("source")
+    seen = []
+
+    def write(out):
+        out.write_text("done")
+        seen.append(out.parent.stat().st_mode & 0o777)
+        assert list(tmp_path.glob("*.pdf")) == [src]
+
+    errors = SimpleNamespace(PriorOcrFoundError=KeyError, ExitCodeException=KeyError)
+    monkeypatch.setattr(pdfvac, "ocrmypdf", SimpleNamespace(ocr=lambda _src, out, **_: write(out), exceptions=errors))
+    monkeypatch.setattr(pdfvac, "_run_gs", lambda _src, out, _preset: write(out))
+    monkeypatch.setattr(sys, "argv", ["pdfvac.py", str(src), "--gs"])
+    monkeypatch.setattr(pdfvac, "check_tools", lambda *a: None)
+    with pytest.raises(SystemExit) as e:
+        pdfvac.main()
+    assert e.value.code == 0 and seen == [0o700, 0o700]
+    assert dst.read_text() == "done" and sorted(tmp_path.iterdir()) == [src, dst]
 
 
 @pytest.mark.parametrize("spec", ["0", "3-", "9"])

@@ -241,16 +241,16 @@ def refine(paragraphs: list[Paragraph], gray: np.ndarray, lang: str, dpi: float,
     for ln, w in bad:
         ln.words.remove(w)
     all_lines = [ln for p in paragraphs for ln in p.lines]
-    placed: list[Word] = []
+    placed: list[tuple[Word, Line]] = []
     for w in sorted(found, key=lambda w: -w.conf):
         if any(_iou(w.box, b) > 0.3 for b, _ in good_boxes):
             continue  # already read correctly as part of another line
-        if any(_iou(w.box, o.box) > 0.3 for o in placed):
-            continue  # the padded crops of close words overlap
         target = _line_at(w.box, all_lines)
         if target is None:
             continue
-        placed.append(w)
+        if any(ln is target and _iou(w.box, o.box) > 0.3 for o, ln in placed):
+            continue  # the padded crops of close words overlap
+        placed.append((w, target))
         target.words.append(w)
         target.words.sort(key=lambda x: x.box[0])
     for ln, w in bad:
