@@ -28,17 +28,18 @@ class _ClearScanJob(QObject):
     progress = Signal(int, int)
     finished = Signal(object, object)  # stats, error
 
-    def __init__(self, src: Path, dst: Path, lang: str, handwriting: str, areas: list[PageAreas] | None = None,
-                 rest: str = "keep"):
+    def __init__(self, src: Path, dst: Path, lang: str, handwriting: str, fonts: str,
+                 areas: list[PageAreas] | None = None, rest: str = "keep"):
         super().__init__()
         self.src, self.dst, self.lang, self.handwriting = src, dst, lang, handwriting
-        self.areas, self.rest = areas, rest
+        self.fonts, self.areas, self.rest = fonts, areas, rest
         self.cancelled = False
 
     def run(self) -> None:
         from ..clearscan import Cancelled, Options, convert
         try:
-            stats = convert(self.src, self.dst, Options(lang=self.lang, handwriting=self.handwriting),
+            opts = Options(lang=self.lang, handwriting=self.handwriting, fonts=self.fonts)
+            stats = convert(self.src, self.dst, opts,
                             progress=self.progress.emit, areas=self.areas, rest=self.rest,
                             cancelled=lambda: self.cancelled)
             self.finished.emit(stats, None)
@@ -67,6 +68,7 @@ class MainWindow(QMainWindow):
         self.view.editingChanged.connect(self._editing_changed)
         self.view.formatChanged.connect(self._show_format)
         self.view.documentChanged.connect(self._update_state)
+        self.view.selectionChanged.connect(self._update_state)
         self.view.failed.connect(lambda msg: QMessageBox.warning(self, tr("error_title"), tr("edit_failed", error=msg)))
         self._editing_changed(False)
         self._update_state()
@@ -107,10 +109,10 @@ class MainWindow(QMainWindow):
                                           "select-rectangular", True)
         self.a_tool_erase = self._action("tool_erase", lambda: self.view.tool_requested("erase"), "R",
                                          "draw-eraser", True)
-        self.a_cut = self._action("cut", lambda: self.view.retouch.cut(), K.Cut, "edit-cut")
-        self.a_copy = self._action("copy", lambda: self.view.retouch.copy(), K.Copy, "edit-copy")
-        self.a_paste = self._action("paste", lambda: self.view.retouch.paste(), K.Paste, "edit-paste")
-        self.a_delete = self._action("delete", lambda: self.view.retouch.delete(), None, "edit-delete")
+        self.a_cut = self._action("cut", lambda: (self.view.retouch or self.view).cut(), K.Cut, "edit-cut")
+        self.a_copy = self._action("copy", lambda: (self.view.retouch or self.view).copy(), K.Copy, "edit-copy")
+        self.a_paste = self._action("paste", lambda: (self.view.retouch or self.view).paste(), K.Paste, "edit-paste")
+        self.a_delete = self._action("delete", lambda: (self.view.retouch or self.view).delete(), None, "edit-delete")
         self.a_add_image = self._action("add_image", self.add_image, "I", "insert-image")
         tools = QActionGroup(self)
         self.tool_actions = {"edit": self.a_tool_edit, "add_text": self.a_tool_text, "select": self.a_tool_select,
@@ -314,8 +316,10 @@ class MainWindow(QMainWindow):
         self.a_redo.setEnabled(has and (history.can_redo() or bool(self.view.editor)))
         retouch = self.view.retouch
         for a in (self.a_cut, self.a_copy, self.a_delete):
-            a.setEnabled(bool(retouch and retouch.selection))
-        self.a_paste.setEnabled(bool(retouch and self.doc.clipboard))
+            a.setEnabled(bool(retouch.selection if retouch else self.view.selected_box()))
+        # while a box is being edited, Ctrl+V belongs to its text
+        self.a_paste.setEnabled(bool(has and not areas and not self.view.editor
+                                     and (self.doc.clipboard if retouch else self.doc.copied_box)))
         title = tr("app_title")
         if has:
             title = f"{'• ' if self.doc.modified else ''}{self.doc.name} — {title}"
@@ -512,7 +516,7 @@ class MainWindow(QMainWindow):
         if not dialog.exec() or not self._confirm_history_loss():
             return
         self._lang, self._rest = dialog.lang.text().strip(), dialog.rest.value()
-        self._handwriting = dialog.handwriting.value()
+        self._handwriting, self._fonts = dialog.handwriting.value(), dialog.fonts.value()
         scope = dialog.scope.value()
         if scope == "whole":
             self._run_clearscan()
@@ -554,7 +558,7 @@ class MainWindow(QMainWindow):
         self._progress.setWindowModality(Qt.WindowModality.WindowModal)
         self._progress.setMinimumDuration(0)
         self._progress.setAutoReset(False)  # the document is still to be written after the last page
-        self._job = _ClearScanJob(src, dst, self._lang, self._handwriting, areas, self._rest)
+        self._job = _ClearScanJob(src, dst, self._lang, self._handwriting, self._fonts, areas, self._rest)
         self._thread = QThread(self)
         self._job.moveToThread(self._thread)
         self._thread.started.connect(self._job.run)

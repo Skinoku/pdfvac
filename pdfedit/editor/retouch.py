@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QSettings, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QTransform
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPainterPathStroker, QPen, QPixmap, QTransform
 from PySide6.QtWidgets import QGraphicsItem
 
 import pymupdf
@@ -187,12 +187,8 @@ class RetouchMode(QObject):
         view, fragment = self.view, self.view.doc.clipboard
         if not fragment:
             return
-        port = view.viewport()
-        at = port.mapFromGlobal(QCursor.pos())
-        spots = [view.mapToScene(p) for p in ([at] if port.underMouse() else []) + [port.rect().center()]]
-        page, spot = next(((page, s) for s in spots for page in view.pages if page.sceneBoundingRect().contains(s)),
-                          (view.pages[view.current_page()], spots[-1]))
-        pos, box = page.mapFromScene(spot), fragment.region.box
+        page, pos = view.paste_spot()
+        box = fragment.region.box
         dx = min(max(pos.x(), 0.0), page._rect.right()) - (box.x0 + box.x1) / 2
         dy = min(max(pos.y(), 0.0), page._rect.bottom()) - (box.y0 + box.y1) / 2
         if self._change(lambda: view.doc.place_fragment(page.pno, fragment, dx, dy), page.pno):

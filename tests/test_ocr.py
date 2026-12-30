@@ -164,3 +164,61 @@ def test_a_stopped_worker_takes_tesseract_with_it(tmp_path):
     assert worker.wait(5) == -signal.SIGTERM
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
+
+
+def _page(*words):
+    """Words as (text, box, ink spans); each on a line of its own, as re-reading may place them."""
+    ink = np.zeros((100, 400), bool)
+    lines = []
+    for text, box, spans in words:
+        for x0, x1 in spans:
+            ink[box[1]:box[3], x0:x1] = True
+        lines.append(Line([Word(text, box, 90)], box))
+    return [Paragraph(lines, (0, 0, 400, 100))], ink
+
+
+def _left(paragraphs):
+    return [w.text for p in paragraphs for ln in p.lines for w in ln.words]
+
+
+LETTERS = [(x, x + 8) for x in range(10, 100, 10)]
+
+
+def test_a_piece_of_a_word_is_not_a_word():
+    pars, ink = _page(("Preflight", (10, 20, 98, 50), LETTERS), ("refli", (20, 24, 68, 48), []), ("igl", (60, 20, 88, 50), []),
+                      ("F", (10, 20, 15, 50), []))
+    ocr.drop_repeats(pars, ink)
+    assert _left(pars) == ["Preflight"] and len(pars[0].lines) == 1
+
+
+def test_a_word_under_the_stretched_box_of_another_is_kept():
+    # "Pax Note" and "data a", the first word's box reaching over the second
+    pars, ink = _page(("Pax", (10, 20, 100, 40), [(10, 18), (20, 28), (30, 38)]), ("Note", (50, 20, 100, 40), [(50, 100)]),
+                      ("data", (10, 60, 80, 80), [(10, 18), (20, 28), (30, 38), (40, 48)]), ("a", (60, 60, 68, 80), [(60, 68)]))
+    ocr.drop_repeats(pars, ink)
+    assert _left(pars) == ["Pax", "Note", "data", "a"]
+
+
+def test_overlapping_halves_are_joined():
+    pars, ink = _page(("Profi", (10, 20, 58, 50), LETTERS), ("roficiency", (20, 20, 118, 50), [(100, 118)]))
+    ocr.drop_repeats(pars, ink)
+    assert _left(pars) == ["Proficiency"]
+    assert pars[0].lines[0].words[0].box == (10, 20, 118, 50) == pars[0].lines[0].box
+
+
+def test_neighbours_that_merely_touch_are_not_joined():
+    pars, ink = _page(("sotto", (10, 20, 60, 50), LETTERS), ("ottobre", (58, 20, 128, 50), [(60, 128)]))
+    ocr.drop_repeats(pars, ink)
+    assert _left(pars) == ["sotto", "ottobre"]
+
+
+def test_a_joined_word_stretches_its_line():
+    pars, ink = _page(("Profi", (10, 18, 58, 55), LETTERS), ("roficiency", (20, 20, 118, 50), [(100, 118)]))
+    ocr.drop_repeats(pars, ink)
+    assert pars[0].lines[0].words[0].box == (10, 18, 118, 55) == pars[0].lines[0].box
+
+
+def test_words_with_a_space_between_them_are_not_joined():
+    pars, ink = _page(("sotto", (10, 20, 100, 50), [(10, 58)]), ("ottobre", (70, 20, 140, 50), [(70, 138)]))
+    ocr.drop_repeats(pars, ink)
+    assert _left(pars) == ["sotto", "ottobre"]

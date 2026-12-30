@@ -178,7 +178,7 @@ def test_the_text_editor_keeps_its_keys(win, app):
         QTest.keyClick(view.viewport(), ch)
     assert view.tool == "edit" and view.editor is not None
     win.a_tool_select.trigger()  # commits
-    assert view.editor is None and sorted("Some textsr") == sorted(win.doc.blocks(0)[0].text)
+    assert view.editor is None and sorted("Sometextsr") == sorted("".join(win.doc.blocks(0)[0].text.split()))
 
 
 def test_text_can_be_edited_again_after_retouching(win, app):

@@ -1,9 +1,15 @@
+import io
+
 import pymupdf
 import pytest
+from fontTools.ttLib import TTFont
 from PIL import Image
 
-from pdfedit.editor.document import EditableDocument
-from pdfedit.editor.typeset import BREAK, Frame, Para, Span, flatten
+from pdfedit.editor.document import EditableDocument, TextLine, _build_block
+from pdfedit.editor.typeset import BREAK, Frame, Para, Span, flatten, layout, typeset
+from pdfedit.fonts import FontCatalog
+from pdfedit.recreate import GlyphSet, build, load_face
+from pdfedit.writer import FontSet
 
 from .conftest import needs_families
 from .synth import installed, make_born_digital, make_mixed
@@ -79,9 +85,9 @@ def test_empty_text_deletes_block_and_new_text_is_added(mixed):
 def test_alignments_and_paragraphs(mixed):
     b = _block(mixed, "Relazione")
     s = b.paras[0].spans[0]
-    paras = [Para([Span("Centrato", s.face, 12)], "center"), Para([Span("A destra", s.face, 12)], "right"),
-             Para([Span("parola " * 30, s.face, 12)], "justify")]
-    frame = Frame(x0=100, width=300, first_baseline=500, leading=1.2, para_gap=6)
+    paras = [Para([Span("Centrato", s.face, 12)], "center"), Para([Span("A destra", s.face, 12)], "right", gap=6),
+             Para([Span("parola " * 30, s.face, 12)], "justify", gap=6)]
+    frame = Frame(x0=100, width=300, first_baseline=500, leading=1.2)
     mixed.add_text(0, paras, frame)
     words = mixed.doc[0].get_text("words")
     centro = next(w for w in words if w[4] == "Centrato")
@@ -212,6 +218,30 @@ def test_horizontal_scale_and_word_spacing_read_back(mixed):
     assert span.word_spacing == pytest.approx(3, abs=0.1)
 
 
+@pytest.mark.parametrize("rotation", [0, 90])
+@pytest.mark.parametrize("stretch", [1.0, 0.9])
+def test_edits_keep_the_size_of_a_font_less_than_an_em_tall(stretch, rotation):
+    catalog = FontCatalog.installed()
+    font = TTFont(io.BytesIO(build(GlyphSet({}, []), catalog.faces[0], "ScanFont TEST")))
+    font["hhea"].ascent = font["OS/2"].sTypoAscender = 700
+    font["hhea"].descent = font["OS/2"].sTypoDescender = -200
+    buf = io.BytesIO()
+    font.save(buf)
+    face = load_face(buf.getvalue())
+    src = pymupdf.open()
+    page = src.new_page()
+    page.set_rotation(rotation)
+    typeset(src, page, [Para([Span("Hello wonderful world", face, 11, stretch=stretch)])],
+            Frame(x0=72, width=400, first_baseline=100, upright=bool(rotation)), catalog.with_faces([face]))
+    doc = EditableDocument(src.tobytes())
+    for text in ("Hello marvellous world", "Hello great big world", "Hello small world"):
+        block = doc.blocks(0)[0]
+        span = block.paras[0].spans[0]
+        assert (span.size, span.stretch) == (pytest.approx(11, abs=0.02), pytest.approx(stretch, abs=0.011))
+        doc.replace_block(block, [Para([Span(text, span.face, span.size, stretch=span.stretch)])])
+    assert doc.blocks(0)[0].paras[0].spans[0].size == pytest.approx(11, abs=0.02)
+
+
 def test_flatten_released_breaks():
     assert flatten(f"contin-{BREAK}uation, 2026 -{BREAK}Roma{BREAK}fine") == "contin-uation, 2026 - Roma fine"
 
@@ -269,3 +299,43 @@ def test_returning_to_the_saved_state_is_not_a_change(mixed, tmp_path):
     assert mixed.modified
     edit()  # as many steps as when it was saved, but another one
     assert mixed.modified
+
+
+def _stacked(rows):
+    face = FontCatalog.system().face(installed("Arial"), False, False)
+    src = pymupdf.open()
+    page = src.new_page()
+    page.insert_font(fontname="F", fontfile=face.path)
+    for y, text in rows:
+        page.insert_text((72, y), text, fontname="F", fontsize=11)
+    return EditableDocument(src.tobytes())
+
+
+@pytest.mark.parametrize("rows", [["Mario Rossi", "Via Garibaldi 25", "20100 Milano", "Telefono 02123456"],
+                                  ["tel. 06 44596811", "fax 06 445966290"], ["Rilasciato a:", "nome e cognome"]])
+def test_stacked_short_lines_are_not_wrapped_text(rows):
+    b = _stacked([(100 + 14 * i, text) for i, text in enumerate(rows)]).blocks(0)[0]
+    assert [p.text for p in b.paras] == rows
+
+
+def test_a_sentence_wrapped_in_a_narrow_box_still_reflows():
+    b = _stacked([(100, "Testo che va"), (114, "accapo due"), (128, "volte sole")]).blocks(0)[0]
+    assert [p.text for p in b.paras] == [f"Testo che va{BREAK}accapo due{BREAK}volte sole"]
+
+
+def test_a_label_does_not_stop_the_text_below_from_reflowing():
+    rows = ["Declaration of the pilot", "The commander declares to be aware of the contents of the log, of any",
+            "remarks reported before this page, to have checked all the deferred", "defects of this log"]
+    b = _stacked([(100 + 14 * i, text) for i, text in enumerate(rows)]).blocks(0)[0]
+    assert [p.text for p in b.paras] == [rows[0], BREAK.join(rows[1:])]
+
+
+def test_blank_lines_survive_among_single_spaced_ones():
+    face = FontCatalog.system().face(installed("Arial"), False, False)
+    baselines = [100, 114, 142, 156, 170, 184]
+    lines = [TextLine(pymupdf.Rect(72, y - 10, 130 + 5 * i, y + 3), y, [Span(f"Voce {i}", face, 11)])
+             for i, y in enumerate(baselines)]
+    fonts = FontSet(FontCatalog.system())
+    b = _build_block(0, lines, fonts)
+    assert [round(p.gap) for p in b.paras] == [0, 0, 14, 0, 0, 0]
+    assert [ln.baseline for ln in layout(b.paras, b.frame, fonts)] == pytest.approx(baselines, abs=0.1)

@@ -80,7 +80,7 @@ def test_click_type_escape_commits_then_undo_redo(win, app):
     _type(app, view, " Entro venerdì!")
     _key(app, view, Qt.Key.Key_Escape)
     assert view.editor is None
-    assert any(b.text == "Nota: urgente da firmare. Entro venerdì!" for b in win.doc.blocks(0))
+    assert any(" ".join(b.text.split()) == "Nota: urgente da firmare. Entro venerdì!" for b in win.doc.blocks(0))
     assert win.doc.modified and win.a_undo.isEnabled()
     win.undo()
     assert any(b.text == "Nota: urgente da firmare." for b in win.doc.blocks(0))
@@ -271,7 +271,7 @@ def test_clearscan_button_is_plain(win):
 
 def _run_clearscan(win, app, monkeypatch, convert):
     monkeypatch.setattr(clearscan, "convert", convert)
-    win._lang, win._rest, win._handwriting = "eng", "keep", "image"
+    win._lang, win._rest, win._handwriting, win._fonts = "eng", "keep", "image", "match"
     win._run_clearscan()
     deadline = time.monotonic() + 20
     while win._job and time.monotonic() < deadline:
@@ -529,4 +529,24 @@ def test_alignment_keeps_the_indent_of_every_paragraph(win, app):
     view.editor.text.setTextCursor(cursor)
     view.set_alignment("justify")
     assert [(p.align, p.indent) for p in view.editor.result()[0]] == [("justify", 20.0), ("justify", 0.0)]
+    assert view.commit_edit()
+
+
+def test_editing_keeps_blank_lines_and_enter_adds_none(win, app):
+    view = _load(win, app, make_born_digital()[0])
+    face = view._default_style(0)[0]
+    paras = [Para([Span(text, face, 11)], gap=gap) for text, gap in (("One", 0.0), ("Two", 0.0), ("Three", 14.0))]
+    view._open_editor(view.pages[0], None, paras, Frame(72, 300, 200), None)
+
+    def lines():
+        return [(p.text, p.gap) for p in view.editor.result()[0]]
+
+    _type(app, view, "x")
+    assert lines() == [("One", 0), ("Two", 0), ("Threex", 14)]
+    _key(app, view, Qt.Key.Key_Return)
+    _type(app, view, "Four")
+    assert lines() == [("One", 0), ("Two", 0), ("Threex", 14), ("Four", 0)]
+    while view.undo_text():
+        pass
+    assert lines() == [("One", 0), ("Two", 0), ("Three", 14)]
     assert view.commit_edit()

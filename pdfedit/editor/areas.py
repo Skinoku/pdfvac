@@ -23,12 +23,8 @@ class ClearScanDialog(QDialog):
         root.addWidget(QLabel(tr("clearscan_langs")))
         self.lang = QLineEdit(self.settings.value("ocr_lang", "ita+eng"))
         root.addWidget(self.lang)
-        group = QGroupBox(tr("group_handwriting"))
-        root.addWidget(group)
-        self.handwriting = Choice(self, QVBoxLayout(group), "handwriting", ["image", "text"])
-        stored = self.settings.value("handwriting")
-        if stored in self.handwriting.buttons_by_value:
-            self.handwriting.select(stored)
+        self.handwriting = self._remembered(root, "handwriting", ["image", "text"], "group_handwriting")
+        self.fonts = self._remembered(root, "fonts", ["match", "recreate"], "group_font_source")
         group = QGroupBox(tr("group_scope"))
         root.addWidget(group)
         self.scope = Choice(self, QVBoxLayout(group), "scope", ["whole", "except", "only"])
@@ -45,6 +41,15 @@ class ClearScanDialog(QDialog):
         self.lang.textChanged.connect(lambda *_: self._sync())
         self._sync()
 
+    def _remembered(self, root: QVBoxLayout, name: str, values: list[str], title: str) -> Choice:
+        group = QGroupBox(tr(title))
+        root.addWidget(group)
+        choice = Choice(self, QVBoxLayout(group), name, values)
+        stored = self.settings.value(name)
+        if stored in choice.buttons_by_value:
+            choice.select(stored)
+        return choice
+
     def _sync(self) -> None:
         whole = self.scope.value() == "whole"
         self.rest_group.setEnabled(not whole)
@@ -54,6 +59,7 @@ class ClearScanDialog(QDialog):
     def accept(self) -> None:
         self.settings.setValue("ocr_lang", self.lang.text().strip())
         self.settings.setValue("handwriting", self.handwriting.value())
+        self.settings.setValue("fonts", self.fonts.value())
         super().accept()
 
 

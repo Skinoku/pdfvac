@@ -3,19 +3,21 @@ from __future__ import annotations
 
 import contextlib
 import re
+from dataclasses import replace
 
 import pymupdf
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontDatabase, QImage, QKeySequence, QPainter, QPainterPath, QPen,
-                           QPixmap, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat,
+from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontDatabase, QGuiApplication, QIcon, QImage, QKeySequence,
+                           QPainter, QPainterPath, QPen, QPixmap, QTextBlockFormat, QTextCharFormat, QTextCursor, QTextDocument, QTextFormat,
                            QTransform)
 from PySide6.QtWidgets import (QGraphicsItem, QGraphicsRectItem, QGraphicsScene, QGraphicsTextItem,
-                               QGraphicsView, QStyle, QStyleOptionGraphicsItem)
+                               QGraphicsView, QMenu, QStyle, QStyleOptionGraphicsItem)
 
 from .areas import AreaMode
-from .document import EditableDocument, ImageRef, TextBlock, upright_transform
+from .document import CopiedBox, EditableDocument, ImageRef, TextBlock, upright_transform
+from .i18n import tr
 from .retouch import TOOLS, RetouchMode
-from .typeset import BREAK, Frame, Para, Span, break_text
+from .typeset import BREAK, Frame, Para, Span, break_text, flatten
 
 S = 20.0  # the editor lays text out at 1/S pt, so fractional sizes and wrapping stay exact
 PAGE_GAP = 16.0
@@ -60,7 +62,7 @@ def build_document(paras: list[Para], frame: Frame) -> QTextDocument:
         bf.setLineHeight(frame.leading * size * S, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
         bf.setTextIndent(para.indent * S)
         if i:
-            bf.setTopMargin(frame.para_gap * S)
+            bf.setTopMargin(para.gap * S)
             cur.insertBlock(bf)
         else:
             cur.setBlockFormat(bf)
@@ -157,7 +159,8 @@ def read_document(doc: QTextDocument, catalog, fallback) -> list[Para]:
                 spans.append(Span(frag.text(), face, size, (c.red(), c.green(), c.blue()), stretch,
                                   f.wordSpacing() / S))
             it += 1
-        paras.append(Para(spans, align, block.blockFormat().textIndent() / S))
+        fmt = block.blockFormat()
+        paras.append(Para(spans, align, fmt.textIndent() / S, fmt.topMargin() / S))
         block = block.next()
     return paras
 
@@ -247,16 +250,39 @@ class BlockOverlay(QGraphicsRectItem):
         self.page, self.block = page, block
         self.setPen(Qt.PenStyle.NoPen)
         self.setAcceptHoverEvents(True)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsFocusable)
         self.setCursor(Qt.CursorShape.IBeamCursor)
         self.setZValue(1)
 
+    def _outline(self, hovered: bool) -> None:
+        if self.isSelected():
+            self.setPen(QPen(HOVER, 0))
+        else:
+            self.setPen(QPen(HOVER, 0, Qt.PenStyle.DashLine) if hovered else Qt.PenStyle.NoPen)
+
+    def itemChange(self, change, value):
+        if change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
+            self._outline(False)
+        return super().itemChange(change, value)
+
+    def paint(self, painter, option, widget=None):
+        option.state &= ~QStyle.StateFlag.State_Selected  # the outline is ours
+        super().paint(painter, option, widget)
+
     def hoverEnterEvent(self, event):
-        pen = QPen(HOVER, 0)
-        pen.setStyle(Qt.PenStyle.DashLine)
-        self.setPen(pen)
+        self._outline(True)
 
     def hoverLeaveEvent(self, event):
-        self.setPen(Qt.PenStyle.NoPen)
+        self._outline(False)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            self.page.view.delete()
+        elif event.key() == Qt.Key.Key_Escape:
+            self.setSelected(False)
+        else:
+            super().keyPressEvent(event)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self.page.view.tool == "edit":
@@ -406,13 +432,28 @@ class TextItem(QGraphicsTextItem):
         if event.key() == Qt.Key.Key_Escape:
             self.frame.view.commit_edit()
             return
+        if event.matches(QKeySequence.StandardKey.Copy) and not self.textCursor().hasSelection():
+            self.frame.view.copy()
+            return
         if event.matches(QKeySequence.StandardKey.Undo) or event.matches(QKeySequence.StandardKey.Redo):
             with self.frame.history():
                 super().keyPressEvent(event)
         else:
             with self.frame.one_step():
                 super().keyPressEvent(event)
+                if event.matches(QKeySequence.StandardKey.InsertParagraphSeparator):
+                    self._close_gap()
         self.frame.view._emit_format()
+
+    def _close_gap(self) -> None:
+        """Qt gives a new paragraph the space above the one it was split from."""
+        cur = self.textCursor()
+        if cur.blockFormat().topMargin():
+            bf = QTextBlockFormat()
+            bf.setTopMargin(0)
+            cur.joinPreviousEditBlock()
+            cur.mergeBlockFormat(bf)
+            cur.endEditBlock()
 
     def mouseReleaseEvent(self, event):
         super().mouseReleaseEvent(event)
@@ -526,6 +567,9 @@ class TextFrame(QGraphicsRectItem):
         self.setCursor(Qt.CursorShape.SizeHorCursor if on_handle else Qt.CursorShape.SizeAllCursor)
 
     def mousePressEvent(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            event.ignore()
+            return
         mode = "width" if self._width_handle().contains(event.pos()) else "move"
         self._drag = (mode, event.scenePos(), QPointF(self.pos()), self.width)
         event.accept()
@@ -564,7 +608,7 @@ class TextFrame(QGraphicsRectItem):
         f = self.frame
         frame = Frame(x0=self.pos().x(), width=self.width,
                       first_baseline=self.pos().y() + first_baseline_offset(self.text.document()),
-                      leading=f.leading, para_gap=f.para_gap, upright=f.upright)
+                      leading=f.leading, upright=f.upright)
         return paras, frame
 
     @property
@@ -579,6 +623,7 @@ class PageView(QGraphicsView):
     formatChanged = Signal(QTextCharFormat, str)
     documentChanged = Signal()
     toolChanged = Signal(str)
+    selectionChanged = Signal()
     failed = Signal(str)
 
     def __init__(self, parent=None):
@@ -599,6 +644,7 @@ class PageView(QGraphicsView):
         self.areas: AreaMode | None = None
         self.retouch: RetouchMode | None = None
         self.verticalScrollBar().valueChanged.connect(self._report_page)
+        self.scene().selectionChanged.connect(self.selectionChanged)
 
     # --- document ------------------------------------------------------------------------
 
@@ -805,16 +851,19 @@ class PageView(QGraphicsView):
 
         if changed and not self._try(write):
             return False
-        self.editor = None
-        self.scene().removeItem(ed)
-        self.editingChanged.emit(False)
+        self._close_editor()
         if changed:
             self.refresh(page.pno)
-        else:
-            page.invalidate()
-            for child in page.overlays():
-                child.show()
         return True
+
+    def _close_editor(self) -> None:
+        """Without applying its changes."""
+        ed, self.editor = self.editor, None
+        self.scene().removeItem(ed)
+        self.editingChanged.emit(False)
+        ed.page.invalidate()
+        for child in ed.page.overlays():
+            child.show()
 
     def undo_text(self) -> bool:
         if self.editor and self.editor.text.document().isUndoAvailable():
@@ -829,6 +878,118 @@ class PageView(QGraphicsView):
                 self.editor.text.document().redo()
             return True
         return False
+
+    # --- whole text boxes ----------------------------------------------------------------
+
+    def selected_box(self) -> BlockOverlay | None:
+        return next((i for i in self.scene().selectedItems() if isinstance(i, BlockOverlay)), None)
+
+    def _select_box(self, overlay: BlockOverlay) -> None:
+        self.scene().clearSelection()
+        overlay.setSelected(True)
+        overlay.setFocus()
+        self.setFocus()
+
+    def copy(self) -> None:
+        """The box being edited, as it is now, or the selected one."""
+        ed, box = self.editor, self.selected_box()
+        if ed:
+            page, (paras, frame) = ed.page, ed.result()
+            size = ed.text.document().size()
+            rect = pymupdf.Rect(0, 0, ed.width, size.height() / S) + (ed.x(), ed.y(), ed.x(), ed.y())
+        elif box:
+            page, paras, frame, rect = box.page, box.block.paras, box.block.frame, box.block.rect
+        else:
+            return
+        if not any(p.text.strip() for p in paras):
+            return
+        frame = replace(frame, upright=frame.upright or not self.doc.doc[page.pno].rotation)
+        self.doc.copied_box = CopiedBox(paras, frame, rect)
+        QGuiApplication.clipboard().setText("\n".join(flatten(p.text) for p in paras))
+        self.selectionChanged.emit()
+
+    def delete(self) -> None:
+        ed, box = self.editor, self.selected_box()
+        if ed:
+            if ed.block and not self._try(lambda: self.doc.replace_block(ed.block, [])):
+                return
+            self._close_editor()
+            if ed.block:
+                self.refresh(ed.page.pno)
+        elif box:
+            self.apply(lambda: self.doc.replace_block(box.block, []), box.page.pno)
+
+    def cut(self) -> None:
+        self.copy()
+        self.delete()
+
+    def paste_spot(self) -> tuple[PageItem, QPointF]:
+        """Under the pointer or, when that is not on a page, in the middle of the view."""
+        port = self.viewport()
+        at = port.mapFromGlobal(QCursor.pos())
+        spots = [self.mapToScene(p) for p in ([at] if port.underMouse() else []) + [port.rect().center()]]
+        page, spot = next(((page, s) for s in spots for page in self.pages if page.sceneBoundingRect().contains(s)),
+                          (self.pages[self.current_page()], spots[-1]))
+        return page, page.mapFromScene(spot)
+
+    def paste(self, page: PageItem | None = None, pos: QPointF | None = None) -> None:
+        """pos: of the box's top left corner, on the page as displayed."""
+        copied = self.doc.copied_box
+        if not copied or not self.commit_edit():
+            return
+        if page is None:
+            page, pos = self.paste_spot()
+        space, r = page.space(copied.frame), copied.rect
+        at, area = space.mapFromItem(page, pos), space.mapRectFromItem(page, page._rect)
+        x = max(area.left(), min(at.x(), area.right() - r.width))
+        y = max(area.top(), min(at.y(), area.bottom() - r.height))
+        frame = replace(copied.frame, x0=copied.frame.x0 + x - r.x0,
+                        first_baseline=copied.frame.first_baseline + y - r.y0)
+        if not self._try(lambda: self.doc.add_text(page.pno, copied.paras, frame)):
+            return
+        self.refresh(page.pno)
+        page._build_overlays()
+        corner = QPointF(x, y)
+        boxes = [o for o in page.overlays() if isinstance(o, BlockOverlay) and o.parentItem() is space]
+        if not boxes:  # an unrotated page lists its boxes in the other space, which is the same
+            boxes = [o for o in page.overlays() if isinstance(o, BlockOverlay)]
+        if boxes:
+            self._select_box(min(reversed(boxes), key=lambda o: (
+                QPointF(o.block.rect.x0, o.block.rect.y0) - corner).manhattanLength()))
+
+    def _menu(self, *entries) -> QMenu:
+        menu = QMenu(self)
+        for key, slot, enabled in entries:
+            menu.addAction(QIcon.fromTheme(f"edit-{key}"), tr(key), slot).setEnabled(enabled)
+        return menu
+
+    def menu_at(self, scene_pos: QPointF) -> QMenu | None:
+        box_entries = [("cut", self.cut, True), ("copy", self.copy, True), ("delete", self.delete, True)]
+        if self.editor:
+            return self._menu(*box_entries, ("paste", self._paste_text, bool(QGuiApplication.clipboard().text())))
+        page = next((p for p in self.pages if p.contains(p.mapFromScene(scene_pos))), None)
+        if page is None:
+            return None
+        page._build_overlays()
+        box = next((i for i in self.scene().items(scene_pos) if isinstance(i, BlockOverlay)), None)
+        if box:
+            self._select_box(box)
+            return self._menu(*box_entries)
+        pos = page.mapFromScene(scene_pos)
+        return self._menu(("paste", lambda: self.paste(page, pos), bool(self.doc.copied_box)))
+
+    def _paste_text(self) -> None:
+        with self.editor.one_step():
+            self.editor.text.textCursor().insertText(QGuiApplication.clipboard().text())
+
+    def contextMenuEvent(self, event):
+        if self.areas or self.retouch or self.editor and self.editor.text.textCursor().hasSelection():
+            super().contextMenuEvent(event)  # selected text has Qt's own menu
+            return
+        menu = self.menu_at(self.mapToScene(event.pos())) if self.doc else None
+        if menu:
+            menu.exec(event.globalPos())
+            menu.deleteLater()
 
     # --- ClearScan areas -----------------------------------------------------------------
 

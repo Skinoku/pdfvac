@@ -19,6 +19,7 @@ from ..content import Glyph, erased_others, glyphs_at, moved, page_glyphs, place
 from ..fonts import FontCatalog, FontFace, metrics
 from ..recreate import PREFIX, load_face
 from ..retouch import Fragment, Region, erase, lift, mark_at, place
+from ..structure import TEXT_BOX
 from ..writer import FontSet, erase_text, resources_dict
 from .typeset import BREAK, Frame, Para, Span, flatten, typeset
 
@@ -47,6 +48,13 @@ class TextBlock:
     @property
     def text(self) -> str:
         return "\n".join(flatten(p.text) for p in self.paras)
+
+
+@dataclass
+class CopiedBox:
+    paras: list[Para]
+    frame: Frame  # upright when the text is horizontal on the page as displayed
+    rect: pymupdf.Rect
 
 
 @dataclass
@@ -121,15 +129,15 @@ def _editable(ln: dict) -> bool:
 
 
 def _text_groups(blocks: list[dict]):
-    """Yields (text blocks, whether they form one tagged paragraph)."""
+    """Yields (text blocks, the tag of the paragraph they form or None)."""
     for b in blocks:
         if b["type"] == 0:
-            yield [b], False
+            yield [b], None
         elif b["type"] == 2:
             if b.get("std") in _PARA_TAGS:
                 inner = list(_text_blocks(b["blocks"]))
                 if inner:
-                    yield inner, True
+                    yield inner, b.get("raw") or b["std"]
             else:
                 yield from _text_groups(b["blocks"])
 
@@ -142,10 +150,10 @@ def _text_blocks(blocks: list[dict]):
             yield from _text_blocks(b["blocks"])
 
 
-def _rows(lines: list[dict]) -> list[dict] | None:
+def _rows(lines: list[dict], whole: bool = False) -> list[dict] | None:
     """A tagged paragraph's lines, with the pieces MuPDF split at wide (justified) gaps joined again.
 
-    None when a row has a gap no paragraph has (form fields, table cells): those stay apart."""
+    None when a row has a gap no paragraph has (form fields, table cells): those stay apart, unless `whole`."""
     rows: list[list[dict]] = []
     for ln in sorted(lines, key=lambda ln: (ln["spans"][0]["origin"][1], ln["bbox"][0])):
         size = ln["spans"][0]["size"]
@@ -158,7 +166,7 @@ def _rows(lines: list[dict]) -> list[dict] | None:
         row.sort(key=lambda ln: ln["bbox"][0])
         for a, b in zip(row, row[1:]):
             gap = b["bbox"][0] - a["bbox"][2]
-            if gap < -1 or gap > 2.5 * b["spans"][0]["size"]:
+            if not whole and (gap < -1 or gap > 2.5 * b["spans"][0]["size"]):
                 return None
         bbox = pymupdf.Rect(row[0]["bbox"])
         for ln in row[1:]:
@@ -169,8 +177,42 @@ def _rows(lines: list[dict]) -> list[dict] | None:
 
 def _size(span: dict) -> float:
     """The font size: MuPDF reports sqrt(|det|) of the text matrix, which Tz shrinks or grows."""
-    em = span["ascender"] - span["descender"]
-    return (span["bbox"][3] - span["bbox"][1]) / em if em > 0 else span["size"]
+    em = _em(span)
+    return span.get("height", span["bbox"][3] - span["bbox"][1]) / em if em > 0 else span["size"]
+
+
+def _em(span: dict) -> float:
+    return span["ascender"] - span["descender"]
+
+
+def _spans(blocks: list[dict]):
+    """Yields (span, whether its line is horizontal)."""
+    for b in blocks:
+        if b["type"] == 2:
+            yield from _spans(b["blocks"])
+        for ln in b.get("lines", ()):
+            for s in ln["spans"]:
+                yield s, abs(ln["dir"][0]) > abs(ln["dir"][1])
+
+
+def _true_heights(tp: pymupdf.TextPage, content: list[dict]) -> None:
+    """PyMuPDF stretches the boxes of fonts less than 1 em tall to a full em: notes the real height of their spans."""
+    short = [s for s, _ in _spans(content) if _em(s) < 1]
+    if not short:
+        return
+    before = pymupdf.TOOLS.unset_quad_corrections()
+    pymupdf.TOOLS.unset_quad_corrections(True)
+    try:
+        raw = tp.extractRAWDICT()["blocks"]
+    finally:
+        pymupdf.TOOLS.unset_quad_corrections(before)
+    heights = {}
+    for s, horizontal in _spans(raw):
+        x0, y0, x1, y1 = s["bbox"]
+        heights[s["font"], s["chars"][0]["origin"]] = y1 - y0 if horizontal else x1 - x0
+    for s in short:
+        if h := heights.get((s["font"], s["chars"][0]["origin"])):
+            s["height"] = h
 
 
 def _stretch(spans: list[dict], styled: list[Span]) -> float:
@@ -218,9 +260,11 @@ def _same_size(lines: list[TextLine]) -> list[list[TextLine]]:
     return out
 
 
-def _cells(stacks: list[list[TextLine]]) -> list[list[TextLine]]:
-    """Cuts the columns of a table into cells: narrow lines, far apart, with other text on their rows."""
-    rows = sorted(ln.baseline for lines in stacks for ln in lines)
+def _cells(stacks: list[list[TextLine]], boxes: list[list[TextLine]]) -> list[list[TextLine]]:
+    """Cuts the columns of a table into cells: narrow lines, far apart, with other text on their rows.
+
+    `boxes` only count as such text."""
+    rows = sorted(ln.baseline for lines in stacks + boxes for ln in lines)
 
     def beside(ln: TextLine) -> bool:
         near = 0.35 * ln.spans[0].size
@@ -309,6 +353,23 @@ def _fit_gaps(spans: list[Span], starts: list[float], left: float, fonts: FontSe
     return _merge_spans(out), x
 
 
+def _wrapped(lines: list[TextLine], size: float, align: str) -> list[list[TextLine]]:
+    """Cuts after the lines that don't look like wrapped text: labels or addresses stacked in a narrow box."""
+    # two lines alone say little: only a long first one is surely wrapped
+    least = 25 * size if len(lines) < 3 else 0.0 if align == "justify" else 15 * size
+    texts = ["".join(s.text for s in ln.spans).strip() for ln in lines]
+    out, start = [lines[:1]], texts[0]
+    for a, b, before, text in zip(lines, lines[1:], texts, texts[1:]):
+        # "tel. ... / fax ..." are lowercase too, but so is their first line
+        sentence = text[:1].islower() and (before.endswith("-") or not start[:1].islower() and before[-1:] != ":")
+        if a.rect.width >= least or sentence:
+            out[-1].append(b)
+        else:
+            out.append([b])
+            start = text
+    return out
+
+
 def _build_block(pno: int, lines: list[TextLine], fonts: FontSet) -> TextBlock:
     sizes = [s.size for ln in lines for s in ln.spans]
     size = statistics.median(sizes) if sizes else 11.0
@@ -336,13 +397,26 @@ def _build_block(pno: int, lines: list[TextLine], fonts: FontSet) -> TextBlock:
         if br or not groups:
             groups.append([])
         groups[-1].append(ln)
-    normal = [b.baseline - a.baseline for g in groups for a, b in zip(g, g[1:])]
-    line_pitch = statistics.median(normal) if normal else pitch if pitch <= 1.6 * size else 1.2 * size
-    para_gaps = [groups[i + 1][0].baseline - groups[i][-1].baseline - line_pitch for i in range(len(groups) - 1)]
-    paras = []
-    right = x1
+
+    def leadings(rows: list[TextLine]) -> list[float]:
+        """Relative to each line's own size, as layout() applies them."""
+        return [(b.baseline - a.baseline) / max(s.size for s in b.spans) for a, b in zip(rows, rows[1:])]
+
+    normal = [r for g in groups for r in leadings(g)]
+    leading = statistics.median(normal or leadings(lines) or [1.2])
+    if not normal and leading > 1.6:
+        leading = 1.2
+    parts: list[tuple[list[TextLine], str]] = []
     for g in groups:
         g_align = _alignment(g, max(1.0, 0.5 * size)) if len(g) > 2 and from_left else align
+        parts += [(part, g_align) for part in _wrapped(g, size, g_align)]
+    paras = []
+    right = x1
+    laid = lines[0].baseline
+    for g, g_align in parts:
+        heights = [leading * max(s.size for s in ln.spans) for ln in g]
+        gap = max(0.0, g[0].baseline - laid - heights[0]) if paras else 0.0
+        laid += sum(heights) + gap if paras else sum(heights[1:])
         # on centred and right-aligned text the distance from the left edge is no indent
         indent = g[0].rect.x0 - x0 if g[0].rect.x0 - x0 > 0.5 and g_align in ("left", "justify") else 0.0
         spans: list[Span] = []
@@ -359,14 +433,14 @@ def _build_block(pno: int, lines: list[TextLine], fonts: FontSet) -> TextBlock:
             if i:
                 spans[-1] = replace(spans[-1], text=spans[-1].text + BREAK)
             spans += line_spans
-        paras.append(Para(_merge_spans(spans), g_align if len(g) > 1 or g_align != "justify" else "left", indent))
+        paras.append(Para(_merge_spans(spans), g_align if len(g) > 1 or g_align != "justify" else "left",
+                          indent, gap))
     width = right - x0 + 0.5
     if align == "center":
         x0 = statistics.median((ln.rect.x0 + ln.rect.x1) / 2 for ln in lines) - width / 2
     elif align == "right":
         x0 = statistics.median(ln.rect.x1 for ln in lines) - width
-    frame = Frame(x0=x0, width=width, first_baseline=lines[0].baseline, leading=line_pitch / size,
-                  para_gap=max(0.0, statistics.median(para_gaps)) if para_gaps else 0.0)
+    frame = Frame(x0=x0, width=width, first_baseline=lines[0].baseline, leading=leading)
     rect = pymupdf.Rect(lines[0].rect)
     for ln in lines[1:]:
         rect |= ln.rect
@@ -408,6 +482,7 @@ class EditableDocument:
         self._images: dict[int, list[ImageRef]] = {}
         self.modified = False
         self.clipboard: Fragment | None = None
+        self.copied_box: CopiedBox | None = None
 
     def _load_fonts(self) -> None:
         self.recreated = _recreated_faces(self.doc)
@@ -448,7 +523,9 @@ class EditableDocument:
     def _extract(self, pno: int) -> list[TextBlock]:
         flags = pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_MEDIABOX_CLIP | pymupdf.TEXT_COLLECT_STRUCTURE
         page = self.doc[pno]
-        content = page.get_text("rawdict", flags=flags)["blocks"]
+        tp = page.get_textpage(flags=flags)
+        content = tp.extractRAWDICT()["blocks"]
+        _true_heights(tp, content)
         out = self._text_blocks(pno, content)
         if page.rotation:
             shown = self._text_blocks(pno, _turned(content, upright_transform(page)))
@@ -458,13 +535,16 @@ class EditableDocument:
         return out
 
     def _text_blocks(self, pno: int, content: list[dict]) -> list[TextBlock]:
-        stacks = []
-        for group, tagged in _text_groups(content):
+        stacks, boxes = [], []
+        for group, tag in _text_groups(content):
             raw = [[ln for ln in b["lines"] if _editable(ln)] for b in group]
-            rows = _rows([ln for r in raw for ln in r]) if tagged else None
+            rows = _rows([ln for r in raw for ln in r], tag == TEXT_BOX) if tag else None
+            if rows and tag == TEXT_BOX:
+                boxes.append([ln for ln in map(self._line, rows) if ln])
+                continue
             for col in [rows] if rows else [c for r in raw for c in _columns(r)]:
                 stacks += _same_size([ln for ln in map(self._line, col) if ln])
-        return [_build_block(pno, lines, self._measure) for lines in _cells(stacks)]
+        return [_build_block(pno, lines, self._measure) for lines in _cells(stacks, boxes) + boxes if lines]
 
     def _line(self, ln: dict) -> TextLine | None:
         # invisible text sits on words kept as scanned images (ClearScan's handwriting, an OCR layer):

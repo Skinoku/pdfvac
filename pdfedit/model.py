@@ -75,6 +75,8 @@ class UnknownFont:
     size: float = 1.0  # scanned glyphs relative to that face's at the lines' font size
     blur: float = 0.0  # the scanner's, px of the averaged glyphs
     limit: float | None = None  # too few letters to rebuild: only joins a font closer than this
+    unmatched: bool = False  # no installed font fits, so its words can't be checked against one
+    forced: bool = False  # few letters too, but rebuilt when it joins no other font
 
 
 @dataclass

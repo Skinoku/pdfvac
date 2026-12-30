@@ -92,6 +92,11 @@ def test_dialog_remembers_the_handwriting_choice(app):
     assert ClearScanDialog().handwriting.value() == "text"
 
 
+def test_dialog_titles_its_font_choice(app):
+    titles = [g.title() for g in ClearScanDialog().findChildren(QtWidgets.QGroupBox)]
+    assert "Fonts" in titles and "Embedded fonts" not in titles
+
+
 def test_an_unknown_stored_choice_is_ignored(app):
     QSettings("pdfvac", "pdfedit").setValue("handwriting", "neither")
     assert ClearScanDialog().handwriting.value() == "image"
@@ -104,6 +109,19 @@ def test_handwriting_choice_reaches_the_conversion(win, monkeypatch):
         monkeypatch.setattr(ClearScanDialog, "exec", lambda dialog: dialog.handwriting.select(mode) or 1)
         win.clearscan()
     assert runs == ["text", "image"]
+
+
+def test_fonts_choice_is_remembered_and_reaches_the_conversion(win, monkeypatch):
+    assert ClearScanDialog().fonts.value() == "match"
+    seen = []
+    monkeypatch.setattr(win, "_run_clearscan", lambda areas=None: seen.append(win._fonts))
+    monkeypatch.setattr(ClearScanDialog, "exec", lambda dialog: dialog.fonts.select("recreate") or dialog.accept() or 1)
+    win.clearscan()
+    assert seen == ["recreate"] and ClearScanDialog().fonts.value() == "recreate"
+
+    monkeypatch.setattr("pdfedit.clearscan.convert", lambda src, dst, opts, **kw: seen.append(opts.fonts))
+    editor_app._ClearScanJob(None, None, "eng", "image", "recreate").run()
+    assert seen == ["recreate", "recreate"]
 
 
 def test_losing_the_undo_history_needs_confirmation(win, monkeypatch):

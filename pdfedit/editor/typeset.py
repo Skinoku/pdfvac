@@ -8,6 +8,7 @@ import pymupdf
 
 from ..areas import pdf_to_view
 from ..fonts import FontCatalog, FontFace, metrics
+from ..structure import TEXT_BOX, add_text_box
 from ..writer import FontSet, Shaped, _color, _merge, _new_stream, _num, own_resources, resources_dict, show
 
 RGB = tuple[int, int, int]
@@ -44,6 +45,7 @@ class Para:
     spans: list[Span]
     align: str = "left"  # left | center | right | justify
     indent: float = 0.0  # first line, pt
+    gap: float = 0.0  # extra space above, pt; not used on the first paragraph
 
     @property
     def text(self) -> str:
@@ -56,7 +58,6 @@ class Frame:
     width: float
     first_baseline: float
     leading: float = 1.2  # baseline distance / font size
-    para_gap: float = 0.0  # extra space between paragraphs, pt
     upright: bool = False  # in the space of the page as displayed, not of the unrotated page
 
 
@@ -142,7 +143,7 @@ def layout(paras: list[Para], frame: Frame, fonts: FontSet) -> list[PlacedLine]:
             if not first:
                 baseline += frame.leading * row_size
                 if ri == 0:
-                    baseline += frame.para_gap
+                    baseline += para.gap
             first = False
             left = frame.x0 + (para.indent if ri == 0 else 0.0)
             avail = frame.x0 + frame.width - left
@@ -179,7 +180,8 @@ def write_lines(doc: pymupdf.Document, page: pymupdf.Page, lines: list[PlacedLin
     for ef in fonts.fonts.values():
         ef.name = f"PE{ef.xref}"
     to_pdf = ~(pdf_to_view(page) if upright else pdf_to_view(page, 0))
-    out = ["q BT"]
+    mcid = add_text_box(doc, page)
+    out = ["q BT" if mcid is None else f"/{TEXT_BOX} << /MCID {mcid} >> BDC q BT"]
     for ln in lines:
         for i, (x, span, sh) in enumerate(ln.segs):
             ef = fonts.fonts[sh.face]
@@ -187,7 +189,7 @@ def write_lines(doc: pymupdf.Document, page: pymupdf.Page, lines: list[PlacedLin
             out.append(f"/{ef.name} {_num(span.size)} Tf {_num(span.stretch * 100)} Tz {_color(span.color, 'rg')} "
                        + " ".join(_num(v) for v in (m.a, m.b, m.c, m.d, m.e, m.f)) + " Tm")
             out.append("[" + "".join(_merge(show(ef, sh, span.size)[0])) + "] TJ")
-    out.append("ET Q")
+    out.append("ET Q" if mcid is None else "ET Q EMC")
     page.wrap_contents()
     xref = _new_stream(doc, "<< >>", "\n".join(out).encode())
     doc.xref_set_key(page.xref, "Contents", f"[{' '.join(f'{x} 0 R' for x in [*page.get_contents(), xref])}]")
