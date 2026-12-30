@@ -93,10 +93,10 @@ def test_handwriting_mode_decides_what_stays_an_image():
 
     face = FontCatalog.system().face(FontCatalog.system().families[0], False, False)
     scrawl = Word("CORGIAT", (0, 0, 1, 1), 12, face=face)  # Tesseract's confidence on handwriting
-    assert _is_suspect(scrawl, object(), 40, Options(handwriting="image"))
-    assert not _is_suspect(scrawl, object(), 40, Options(handwriting="text"))
+    assert _is_suspect(scrawl, object(), face, 40, Options(handwriting="image"))
+    assert not _is_suspect(scrawl, object(), face, 40, Options(handwriting="text"))
     unmatched = Word("CORGIAT", (0, 0, 1, 1), 12)
-    assert _is_suspect(unmatched, object(), 40, Options(handwriting="text"))  # no font to draw it with
+    assert _is_suspect(unmatched, object(), None, 40, Options(handwriting="text"))  # no font to draw it with
 
 
 @needs_tesseract("eng")

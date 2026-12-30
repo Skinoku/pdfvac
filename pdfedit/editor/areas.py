@@ -23,8 +23,8 @@ class ClearScanDialog(QDialog):
         root.addWidget(QLabel(tr("clearscan_langs")))
         self.lang = QLineEdit(self.settings.value("ocr_lang", "ita+eng"))
         root.addWidget(self.lang)
-        self.handwriting = self._remembered(root, "handwriting", ["image", "text"])
-        self.fonts = self._remembered(root, "fonts", ["match", "recreate"])
+        self.handwriting = self._remembered(root, "handwriting", ["image", "text"], "group_handwriting")
+        self.fonts = self._remembered(root, "fonts", ["match", "recreate"], "group_font_source")
         group = QGroupBox(tr("group_scope"))
         root.addWidget(group)
         self.scope = Choice(self, QVBoxLayout(group), "scope", ["whole", "except", "only"])
@@ -41,8 +41,8 @@ class ClearScanDialog(QDialog):
         self.lang.textChanged.connect(lambda *_: self._sync())
         self._sync()
 
-    def _remembered(self, root: QVBoxLayout, name: str, values: list[str]) -> Choice:
-        group = QGroupBox(tr(f"group_{name}"))
+    def _remembered(self, root: QVBoxLayout, name: str, values: list[str], title: str) -> Choice:
+        group = QGroupBox(tr(title))
         root.addWidget(group)
         choice = Choice(self, QVBoxLayout(group), name, values)
         stored = self.settings.value(name)

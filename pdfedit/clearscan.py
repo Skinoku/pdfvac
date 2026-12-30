@@ -19,7 +19,7 @@ import pymupdf
 
 from . import glyphs, imaging, layout, match, ocr, recreate, regions
 from .areas import PageAreas, convert as convert_rect, pdf_to_view, text_centre, visible_box
-from .fonts import FontCatalog, advance
+from .fonts import FontCatalog, FontFace, advance
 from .language import main_language
 from .model import Line, PageLayout, Paragraph, Rule, Word
 from .writer import PdfBuilder
@@ -336,7 +336,15 @@ def _build(rec: _Recognized, dpi: float, opts: Options) -> PageLayout:
     # their glyphs repeat like type does: printed text, however far from every installed font
     printed = {wid for u in page.unknown if u.unmatched for wid, fit in u.glyphs.fit.items() if fit <= glyphs.MAX_FIT}
 
-    sizes = [ln.size_px for p in paragraphs for ln in p.lines if ln.size_px > 0
+    # words to recreate keep their first face until then, but are judged by the one that fits them
+    fitted = {id(w): (u.face, u.size) for u in page.unknown if not u.unmatched
+              for _, words in u.lines for w in words if w.face != u.face}
+
+    def judged(w: Word, ln: Line) -> tuple[FontFace | None, float]:
+        face, scale = fitted.get(id(w), (w.face, 1.0))
+        return face, ln.size_px * scale
+
+    sizes = [judged(w, ln)[1] for p in paragraphs for ln in p.lines if ln.size_px > 0
              for w in ln.words if w.conf >= 80 for c in w.text if c.isalnum()]
     usual_size = statistics.median(sizes) if sizes else 0.0
 
@@ -347,7 +355,8 @@ def _build(rec: _Recognized, dpi: float, opts: Options) -> PageLayout:
     for p in rec.paragraphs:
         for ln in p.lines:
             for w in ln.words:
-                w.suspect = id(w) not in printed and _is_suspect(w, samples.get(id(w)), ln.size_px, opts, usual_size)
+                w.suspect = (id(w) not in printed
+                             and _is_suspect(w, samples.get(id(w)), *judged(w, ln), opts, usual_size))
             if opts.handwriting != "text":
                 _distrust_line(ln)
             if ln.size_px > 0 and any(w.suspect for w in ln.words):
@@ -441,8 +450,8 @@ def _union(a, b):
     return a if b is None else (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
 
 
-def _is_suspect(w: Word, s, size_px: float, opts: Options, usual_size: float = 0.0) -> bool:
-    if s is None or w.face is None or size_px <= 0:
+def _is_suspect(w: Word, s, face: FontFace | None, size_px: float, opts: Options, usual_size: float = 0.0) -> bool:
+    if s is None or face is None or size_px <= 0:
         return True
     if opts.handwriting == "text":
         return False
@@ -451,21 +460,21 @@ def _is_suspect(w: Word, s, size_px: float, opts: Options, usual_size: float = 0
     alnum = sum(c.isalnum() for c in w.text)
     if alnum >= 3 and s.h > 1.5 * s.w:  # sideways text
         return True
-    if alnum < 3 and _misshapen(w, s, size_px):
+    if alnum < 3 and _misshapen(w, s, face, size_px):
         return True
     if not alnum:  # punctuation: too little shape to judge further
         return size_px > 2 * usual_size > 0
     if alnum < 3 and size_px > 2 * usual_size > 0:  # a stray symbol read into a drawing, or a drop cap
-        r = match.score(s, w.face, size_px)
+        r = match.score(s, face, size_px)
         return r is None or r[0] > 0.35
     # handwriting matches no font; short words score noisier, so they must miss by more
     limit = opts.suspect_distance * (1.0 if alnum >= 3 else 1.3)
-    r = match.score(s, w.face, size_px)
+    r = match.score(s, face, size_px)
     return r is None or r[0] > limit
 
 
-def _misshapen(w: Word, s, size_px: float) -> bool:
-    g = match.canon(w.face, w.text)
+def _misshapen(w: Word, s, face: FontFace, size_px: float) -> bool:
+    g = match.canon(face, w.text)
     if g is None:
         return True
     k = size_px / match.CANON

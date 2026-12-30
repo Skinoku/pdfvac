@@ -82,7 +82,7 @@ handwriting_image:
 handwriting_text:
   en: "Convert to Text (OCR)"
   it: "Converti in testo (OCR)"
-group_fonts:
+group_font_source:
   en: "Fonts"
   it: "Font"
 fonts_match:

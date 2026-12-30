@@ -92,6 +92,11 @@ def test_dialog_remembers_the_handwriting_choice(app):
     assert ClearScanDialog().handwriting.value() == "text"
 
 
+def test_dialog_titles_its_font_choice(app):
+    titles = [g.title() for g in ClearScanDialog().findChildren(QtWidgets.QGroupBox)]
+    assert "Fonts" in titles and "Embedded fonts" not in titles
+
+
 def test_an_unknown_stored_choice_is_ignored(app):
     QSettings("pdfvac", "pdfedit").setValue("handwriting", "neither")
     assert ClearScanDialog().handwriting.value() == "image"

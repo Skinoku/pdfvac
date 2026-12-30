@@ -6,7 +6,7 @@ import pymupdf
 import pytest
 from fontTools.ttLib import TTFont
 
-from pdfedit import recreate
+from pdfedit import match, recreate
 from pdfedit.clearscan import Options, convert
 from pdfedit.editor.document import EditableDocument
 from pdfedit.editor.typeset import Para, Span
@@ -14,7 +14,7 @@ from pdfedit.fonts import FontCatalog, metrics
 from pdfedit.match import canon
 
 from .conftest import needs_tesseract
-from .synth import BODY, BODY2, _wrap, make_born_digital, scan
+from .synth import BODY, BODY2, _wrap, installed, make_born_digital, scan
 
 DISTINCTIVE = ("Comic Sans MS", "Rockwell", "Garamond", "Georgia", "DejaVu Serif")
 
@@ -105,3 +105,25 @@ def test_installed_fonts_can_be_ignored(tmp_path):
     assert stats["recreated"] == len(fonts)
     words = doc[0].get_text().split()
     assert sum(w in words for w in truth.words) >= 0.95 * len(truth.words)
+
+
+@needs_tesseract("eng")
+def test_words_to_recreate_are_checked_against_the_font_that_fits(tmp_path, monkeypatch):
+    pdf, _ = make_born_digital()
+    (tmp_path / "scan.pdf").write_bytes(scan(pdf))
+    catalog, wrong = FontCatalog.system(), installed("Georgia")
+    assign = match.assign
+
+    def misassign(paragraphs, *args):
+        ranking = assign(paragraphs, *args)
+        for ln in (ln for p in paragraphs for ln in p.lines):
+            for w in ln.words:
+                w.face = catalog.face(wrong, w.face.bold, w.face.italic)
+            match.place_line(ln)
+        return ranking
+
+    monkeypatch.setattr(match, "assign", misassign)
+    convert(tmp_path / "scan.pdf", tmp_path / "out.pdf", Options(lang="eng", jobs=1, fonts="recreate"))
+    trace = pymupdf.open(tmp_path / "out.pdf")[0].get_texttrace()
+    letters = {hidden: sum(len(s["chars"]) for s in trace if (s["type"] == 3) == hidden) for hidden in (True, False)}
+    assert letters[True] < 0.1 * letters[False]
