@@ -51,6 +51,13 @@ class TextBlock:
 
 
 @dataclass
+class CopiedBox:
+    paras: list[Para]
+    frame: Frame  # upright when the text is horizontal on the page as displayed
+    rect: pymupdf.Rect
+
+
+@dataclass
 class ImageRef:
     page: int
     xref: int
@@ -469,6 +476,7 @@ class EditableDocument:
         self._images: dict[int, list[ImageRef]] = {}
         self.modified = False
         self.clipboard: Fragment | None = None
+        self.copied_box: CopiedBox | None = None
 
     def _load_fonts(self) -> None:
         self.recreated = _recreated_faces(self.doc)

@@ -117,6 +117,11 @@ it from the file manager onto the window.
   addresses) and the blank lines between paragraphs stay as they are.
   What the editor writes is tagged as one box, so it never joins the text
   next to it when the file is opened again.
+- **Whole text boxes.** Right-click a box to select it and cut, copy or delete
+  it; right-click anywhere else on a page to paste it there. `Ctrl+X/C` and
+  `Delete` work on the selected box, and `Ctrl+V` pastes under the pointer.
+  While a box is being edited, `Ctrl+C` copies all of it unless some of its
+  text is selected. The text also goes to the system clipboard.
 - **Recreated fonts.** Fonts ClearScan rebuilt from the scan (`ScanFont …`) are
   read back from the PDF, so edited text keeps them even on another computer.
 - **Formatting.** Font family (any installed font), size, bold, italic,
