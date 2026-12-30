@@ -60,7 +60,7 @@ def build_document(paras: list[Para], frame: Frame) -> QTextDocument:
         bf.setLineHeight(frame.leading * size * S, QTextBlockFormat.LineHeightTypes.FixedHeight.value)
         bf.setTextIndent(para.indent * S)
         if i:
-            bf.setTopMargin(frame.para_gap * S)
+            bf.setTopMargin(para.gap * S)
             cur.insertBlock(bf)
         else:
             cur.setBlockFormat(bf)
@@ -157,7 +157,8 @@ def read_document(doc: QTextDocument, catalog, fallback) -> list[Para]:
                 spans.append(Span(frag.text(), face, size, (c.red(), c.green(), c.blue()), stretch,
                                   f.wordSpacing() / S))
             it += 1
-        paras.append(Para(spans, align, block.blockFormat().textIndent() / S))
+        fmt = block.blockFormat()
+        paras.append(Para(spans, align, fmt.textIndent() / S, fmt.topMargin() / S))
         block = block.next()
     return paras
 
@@ -412,7 +413,19 @@ class TextItem(QGraphicsTextItem):
         else:
             with self.frame.one_step():
                 super().keyPressEvent(event)
+                if event.matches(QKeySequence.StandardKey.InsertParagraphSeparator):
+                    self._close_gap()
         self.frame.view._emit_format()
+
+    def _close_gap(self) -> None:
+        """Qt gives a new paragraph the space above the one it was split from."""
+        cur = self.textCursor()
+        if cur.blockFormat().topMargin():
+            bf = QTextBlockFormat()
+            bf.setTopMargin(0)
+            cur.joinPreviousEditBlock()
+            cur.mergeBlockFormat(bf)
+            cur.endEditBlock()
 
     def mouseReleaseEvent(self, event):
         super().mouseReleaseEvent(event)
@@ -564,7 +577,7 @@ class TextFrame(QGraphicsRectItem):
         f = self.frame
         frame = Frame(x0=self.pos().x(), width=self.width,
                       first_baseline=self.pos().y() + first_baseline_offset(self.text.document()),
-                      leading=f.leading, para_gap=f.para_gap, upright=f.upright)
+                      leading=f.leading, upright=f.upright)
         return paras, frame
 
     @property

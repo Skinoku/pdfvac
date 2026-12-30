@@ -44,6 +44,7 @@ class Para:
     spans: list[Span]
     align: str = "left"  # left | center | right | justify
     indent: float = 0.0  # first line, pt
+    gap: float = 0.0  # extra space above, pt; not used on the first paragraph
 
     @property
     def text(self) -> str:
@@ -56,7 +57,6 @@ class Frame:
     width: float
     first_baseline: float
     leading: float = 1.2  # baseline distance / font size
-    para_gap: float = 0.0  # extra space between paragraphs, pt
     upright: bool = False  # in the space of the page as displayed, not of the unrotated page
 
 
@@ -142,7 +142,7 @@ def layout(paras: list[Para], frame: Frame, fonts: FontSet) -> list[PlacedLine]:
             if not first:
                 baseline += frame.leading * row_size
                 if ri == 0:
-                    baseline += frame.para_gap
+                    baseline += para.gap
             first = False
             left = frame.x0 + (para.indent if ri == 0 else 0.0)
             avail = frame.x0 + frame.width - left

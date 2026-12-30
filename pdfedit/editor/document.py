@@ -343,6 +343,23 @@ def _fit_gaps(spans: list[Span], starts: list[float], left: float, fonts: FontSe
     return _merge_spans(out), x
 
 
+def _wrapped(lines: list[TextLine], size: float, align: str) -> list[list[TextLine]]:
+    """Cuts after the lines that don't look like wrapped text: labels or addresses stacked in a narrow box."""
+    # two lines alone say little: only a long first one is surely wrapped
+    least = 25 * size if len(lines) < 3 else 0.0 if align == "justify" else 15 * size
+    texts = ["".join(s.text for s in ln.spans).strip() for ln in lines]
+    out, start = [lines[:1]], texts[0]
+    for a, b, before, text in zip(lines, lines[1:], texts, texts[1:]):
+        # "tel. ... / fax ..." are lowercase too, but so is their first line
+        sentence = text[:1].islower() and (before.endswith("-") or not start[:1].islower() and before[-1:] != ":")
+        if a.rect.width >= least or sentence:
+            out[-1].append(b)
+        else:
+            out.append([b])
+            start = text
+    return out
+
+
 def _build_block(pno: int, lines: list[TextLine], fonts: FontSet) -> TextBlock:
     sizes = [s.size for ln in lines for s in ln.spans]
     size = statistics.median(sizes) if sizes else 11.0
@@ -372,11 +389,18 @@ def _build_block(pno: int, lines: list[TextLine], fonts: FontSet) -> TextBlock:
         groups[-1].append(ln)
     normal = [b.baseline - a.baseline for g in groups for a, b in zip(g, g[1:])]
     line_pitch = statistics.median(normal) if normal else pitch if pitch <= 1.6 * size else 1.2 * size
-    para_gaps = [groups[i + 1][0].baseline - groups[i][-1].baseline - line_pitch for i in range(len(groups) - 1)]
-    paras = []
-    right = x1
+    leading = line_pitch / size
+    parts: list[tuple[list[TextLine], str]] = []
     for g in groups:
         g_align = _alignment(g, max(1.0, 0.5 * size)) if len(g) > 2 and from_left else align
+        parts += [(part, g_align) for part in _wrapped(g, size, g_align)]
+    paras = []
+    right = x1
+    laid = lines[0].baseline
+    for g, g_align in parts:
+        heights = [leading * max(s.size for s in ln.spans) for ln in g]
+        gap = max(0.0, g[0].baseline - laid - heights[0]) if paras else 0.0
+        laid += sum(heights) + gap if paras else sum(heights[1:])
         # on centred and right-aligned text the distance from the left edge is no indent
         indent = g[0].rect.x0 - x0 if g[0].rect.x0 - x0 > 0.5 and g_align in ("left", "justify") else 0.0
         spans: list[Span] = []
@@ -393,14 +417,14 @@ def _build_block(pno: int, lines: list[TextLine], fonts: FontSet) -> TextBlock:
             if i:
                 spans[-1] = replace(spans[-1], text=spans[-1].text + BREAK)
             spans += line_spans
-        paras.append(Para(_merge_spans(spans), g_align if len(g) > 1 or g_align != "justify" else "left", indent))
+        paras.append(Para(_merge_spans(spans), g_align if len(g) > 1 or g_align != "justify" else "left",
+                          indent, gap))
     width = right - x0 + 0.5
     if align == "center":
         x0 = statistics.median((ln.rect.x0 + ln.rect.x1) / 2 for ln in lines) - width / 2
     elif align == "right":
         x0 = statistics.median(ln.rect.x1 for ln in lines) - width
-    frame = Frame(x0=x0, width=width, first_baseline=lines[0].baseline, leading=line_pitch / size,
-                  para_gap=max(0.0, statistics.median(para_gaps)) if para_gaps else 0.0)
+    frame = Frame(x0=x0, width=width, first_baseline=lines[0].baseline, leading=leading)
     rect = pymupdf.Rect(lines[0].rect)
     for ln in lines[1:]:
         rect |= ln.rect
