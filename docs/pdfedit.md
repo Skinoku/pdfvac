@@ -159,10 +159,10 @@ it from the file manager onto the window.
   Nothing is written to the destination if the run is cancelled.
 
 - **Organize Pages** (Tools menu, `Ctrl+Shift+O`): thumbnails to reorder by
-  dragging, rotate, duplicate, reverse, delete, cut and paste. Pages can be
-  inserted from other PDFs or images (all or a range, also by dropping files on
-  the window) and exported to a new file, to one file per page, or to the end
-  of an existing PDF. Nothing changes until *Apply*, which is a single undo
+  dragging, rotate, duplicate, reverse, delete, cut and paste. Blank pages can
+  be added, and pages can be inserted from other PDFs or images (all or a range,
+  also by dropping files on the window) and exported to a new file, to one file
+  per page, or to the end of an existing PDF. Nothing changes until *Apply*, which is a single undo
   step; the outline and the links between pages follow the pages. The feature
   is modelled on [PDF Arranger](https://github.com/pdfarranger/pdfarranger)
   (GPL-3.0), rewritten for Qt and PyMuPDF.

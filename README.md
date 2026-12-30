@@ -13,6 +13,10 @@ OCR relies on [OCRmyPDF](https://github.com/ocrmypdf/OCRmyPDF) and [Tesseract](h
 
 > **What it does not do:** it produces searchable, selectable text *under* the page image. To edit a PDF, or to turn a scan into real, editable text, use [pdfedit](#pdfedit-the-editor), in this same repository.
 
+| A scan… | …turned into real, editable text by pdfedit |
+|---|---|
+| ![Tilted scan of a newsletter on yellowed paper](docs/images/clearscan-before.jpg) | ![The same page, straight and clean, with real text](docs/images/clearscan-after.jpg) |
+
 ## Features
 
 - OCR with Tesseract (default `ita+eng`), automatic correction of skew and orientation
@@ -180,7 +184,25 @@ Results depend heavily on the file: if the fonts take up little space, the gain 
 
 ## pdfedit, the editor
 
-The repository also contains **pdfedit**, a PDF editor with a graphical interface. It edits text and images, organizes pages, retouches parts of a page, and turns scans into PDFs with real, editable text (ClearScan). It also runs `pdfvac.py` from its Tools menu.
+The repository also contains **pdfedit**, a PDF editor with a graphical interface, in English and Italian:
+
+- **ClearScan**: turns scans (PDFs or images) into PDFs with real, editable text
+  - uses the installed fonts that match and rebuilds the missing ones from the scan, or always rebuilds them (`--fonts recreate`)
+  - keeps handwriting and other ambiguous text as an image, or converts it too (`--handwriting text`)
+  - converts the whole document, or only parts of it: selected pages from the command line, areas drawn on the pages in the editor
+- **Text**: edits text in place with its own font, size, colour and alignment, adds new text, and cuts, copies, pastes and deletes whole text boxes
+- **Images**: adds, moves, resizes and deletes them
+- **Retouching**: selects, moves, copies or erases any part of a page, scans included (not suitable for redaction)
+- **Organize Pages**: reorders, rotates, duplicates, deletes, inserts and exports pages, also from and to other PDFs
+- **Classic OCR** and **Optimize PDF**: run `pdfvac.py` from the Tools menu, with its options in a dialog
+
+Editing the text of a converted scan:
+
+![A paragraph being edited in pdfedit, with a word selected and made bold](docs/images/editor.jpg)
+
+| Converting only some areas of a page | Organizing pages |
+|---|---|
+| ![Two green areas drawn over the columns of a scan](docs/images/clearscan-areas.jpg) | ![Thumbnails of the pages of a document](docs/images/organize-pages.jpg) |
 
 ```bash
 ./pdfedit.sh file.pdf             # open the editor (installs the Python packages on first use)
@@ -188,7 +210,7 @@ The repository also contains **pdfedit**, a PDF editor with a graphical interfac
 ./pdfedit.sh install              # add it to the application menu
 ```
 
-See [docs/pdfedit.md](docs/pdfedit.md) for the details.
+pdfedit needs `fontconfig` to find the installed fonts, and ClearScan needs `tesseract` with its language data; `pdfedit.sh` installs the Python packages in `venv/`. See [docs/pdfedit.md](docs/pdfedit.md) for all the options, the shortcuts and the limitations.
 
 ## Privacy
 
