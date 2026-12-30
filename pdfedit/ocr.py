@@ -279,7 +279,7 @@ def drop_repeats(paragraphs: list[Paragraph], ink: np.ndarray) -> None:
                 continue
             if _is_piece(w, big, ink):
                 gone.add(id(w))
-            elif joined := _joined(big, w):
+            elif joined := _joined(big, w, ink):
                 big.text, big.box = joined
                 big.conf = min(big.conf, w.conf)
                 gone.add(id(w))
@@ -290,7 +290,8 @@ def drop_repeats(paragraphs: list[Paragraph], ink: np.ndarray) -> None:
             ln.words = [w for w in ln.words if id(w) not in gone]
         p.lines = [ln for ln in p.lines if ln.words]
         for ln in p.lines:
-            ln.box = (min(w.box[0] for w in ln.words), ln.box[1], max(w.box[2] for w in ln.words), ln.box[3])
+            ln.box = (min(w.box[0] for w in ln.words), min(ln.box[1], *(w.box[1] for w in ln.words)),
+                      max(w.box[2] for w in ln.words), max(ln.box[3], *(w.box[3] for w in ln.words)))
     paragraphs[:] = [p for p in paragraphs if p.lines]
 
 
@@ -324,7 +325,7 @@ def _spelled_in(w: Word, big: Word) -> bool:
                          for i in range(len(big.text) - n + 1))
 
 
-def _joined(a: Word, b: Word) -> tuple[str, tuple[int, int, int, int]] | None:
+def _joined(a: Word, b: Word, ink: np.ndarray) -> tuple[str, tuple[int, int, int, int]] | None:
     """Profi + roficiency: the text and box of the whole word."""
     if a.box[0] > b.box[0]:
         a, b = b, a
@@ -333,6 +334,10 @@ def _joined(a: Word, b: Word) -> tuple[str, tuple[int, int, int, int]] | None:
     shared = next((n for n in range(min(len(a.text), len(b.text)) - 1, 2, -1) if a.text.endswith(b.text[:n])), 0)
     letter = (b.box[2] - b.box[0]) / len(b.text)
     if not shared or not 0.5 < _h_overlap(a.box, b.box) / (shared * letter) < 1.6:
+        return None
+    y0, y1 = max(a.box[1], b.box[1]), min(a.box[3], b.box[3])
+    cols = np.nonzero(ink[y0:y1, a.box[0]:b.box[2]].any(axis=0))[0]
+    if (np.diff(cols) - 1 > 0.2 * (y1 - y0)).any():  # a space: two words
         return None
     return a.text + b.text[shared:], (a.box[0], min(a.box[1], b.box[1]), b.box[2], max(a.box[3], b.box[3]))
 

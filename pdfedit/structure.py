@@ -65,6 +65,18 @@ def _first_free(doc: pymupdf.Document, page: pymupdf.Page) -> int:
     return max((int(n) for text in texts for n in _MCID.findall(text)), default=-1) + 1
 
 
+def _left_by_undo(doc: pymupdf.Document, page: pymupdf.Page, entries: dict[int, str]) -> int | None:
+    """The page's key in the parent tree, which undoing its first text box took from the page but not from the tree."""
+    for key, value in entries.items():
+        if value.endswith("R"):
+            value = doc.xref_object(int(value.split()[0]), compressed=True).strip()
+        ref = _REF.search(value) if value.startswith("[") else None
+        if ref and doc.xref_get_key(int(ref[1]), "S")[1] == f"/{TEXT_BOX}" \
+                and doc.xref_get_key(int(ref[1]), "Pg")[1] == f"{page.xref} 0 R":
+            return key
+    return None
+
+
 def add_text_box(doc: pymupdf.Document, page: pymupdf.Page) -> int | None:
     """Registers a new text box and returns its MCID, None when the document's structure can't be extended.
 
@@ -78,6 +90,10 @@ def add_text_box(doc: pymupdf.Document, page: pymupdf.Page) -> int | None:
     mcid = _first_free(doc, page)
     kind, val = doc.xref_get_key(page.xref, "StructParents")
     key = int(val) if kind == "int" else None
+    if not any(key in e for _, e in leaves):
+        key = next((k for _, e in leaves if (k := _left_by_undo(doc, page, e)) is not None), None)
+        if key is not None:
+            doc.xref_set_key(page.xref, "StructParents", str(key))
     leaf, entries = next(((x, e) for x, e in leaves if key in e), (0, {}))
     value = entries.get(key, "null")
     parents = doc.xref_object(int(value.split()[0]), compressed=True) if value.endswith("R") else value

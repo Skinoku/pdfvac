@@ -911,14 +911,13 @@ class PageView(QGraphicsView):
     def delete(self) -> None:
         ed, box = self.editor, self.selected_box()
         if ed:
-            page, block = ed.page, ed.block
+            if ed.block and not self._try(lambda: self.doc.replace_block(ed.block, [])):
+                return
             self._close_editor()
+            if ed.block:
+                self.refresh(ed.page.pno)
         elif box:
-            page, block = box.page, box.block
-        else:
-            return
-        if block:
-            self.apply(lambda: self.doc.replace_block(block, []), page.pno)
+            self.apply(lambda: self.doc.replace_block(box.block, []), box.page.pno)
 
     def cut(self) -> None:
         self.copy()

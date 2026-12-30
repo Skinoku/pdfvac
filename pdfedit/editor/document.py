@@ -397,9 +397,15 @@ def _build_block(pno: int, lines: list[TextLine], fonts: FontSet) -> TextBlock:
         if br or not groups:
             groups.append([])
         groups[-1].append(ln)
-    normal = [b.baseline - a.baseline for g in groups for a, b in zip(g, g[1:])]
-    line_pitch = statistics.median(normal) if normal else pitch if pitch <= 1.6 * size else 1.2 * size
-    leading = line_pitch / size
+
+    def leadings(rows: list[TextLine]) -> list[float]:
+        """Relative to each line's own size, as layout() applies them."""
+        return [(b.baseline - a.baseline) / max(s.size for s in b.spans) for a, b in zip(rows, rows[1:])]
+
+    normal = [r for g in groups for r in leadings(g)]
+    leading = statistics.median(normal or leadings(lines) or [1.2])
+    if not normal and leading > 1.6:
+        leading = 1.2
     parts: list[tuple[list[TextLine], str]] = []
     for g in groups:
         g_align = _alignment(g, max(1.0, 0.5 * size)) if len(g) > 2 and from_left else align

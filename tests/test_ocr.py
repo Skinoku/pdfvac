@@ -210,3 +210,15 @@ def test_neighbours_that_merely_touch_are_not_joined():
     pars, ink = _page(("sotto", (10, 20, 60, 50), LETTERS), ("ottobre", (58, 20, 128, 50), [(60, 128)]))
     ocr.drop_repeats(pars, ink)
     assert _left(pars) == ["sotto", "ottobre"]
+
+
+def test_a_joined_word_stretches_its_line():
+    pars, ink = _page(("Profi", (10, 18, 58, 55), LETTERS), ("roficiency", (20, 20, 118, 50), [(100, 118)]))
+    ocr.drop_repeats(pars, ink)
+    assert pars[0].lines[0].words[0].box == (10, 18, 118, 55) == pars[0].lines[0].box
+
+
+def test_words_with_a_space_between_them_are_not_joined():
+    pars, ink = _page(("sotto", (10, 20, 100, 50), [(10, 58)]), ("ottobre", (70, 20, 140, 50), [(70, 138)]))
+    ocr.drop_repeats(pars, ink)
+    assert _left(pars) == ["sotto", "ottobre"]

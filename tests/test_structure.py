@@ -2,9 +2,9 @@ import pymupdf
 import pytest
 
 from pdfedit.editor.document import EditableDocument
-from pdfedit.editor.typeset import Frame, Para, Span
+from pdfedit.editor.typeset import BREAK, Frame, Para, Span
 from pdfedit.fonts import FontCatalog
-from pdfedit.structure import add_text_box
+from pdfedit.structure import TEXT_BOX, add_text_box
 
 from .synth import installed
 
@@ -120,3 +120,34 @@ def test_an_unreadable_tree_is_left_alone():
     src.xref_set_key(root, "ParentTree", "<< /Nums [0 (odd)] >>")
     assert add_text_box(src, src[0]) is None
     assert src.xref_get_key(root, "ParentTree/Nums")[1].replace(" ", "") == "[0(odd)]"
+
+
+def test_a_box_added_after_undoing_the_first_gets_its_own_number():
+    src = pymupdf.open()
+    src.new_page()
+    doc = EditableDocument(src.tobytes())
+    face = FontCatalog.system().face(installed("Arial"), False, False)
+    for text in ROWS:
+        doc.add_text(0, [Para([Span(text, face, 11)])], Frame(72, 300, 100))
+        doc.undo()
+    doc.redo()
+    pdf = doc.doc
+    numbers = [pdf.xref_get_key(x, "K")[1] for x in range(1, pdf.xref_length())
+               if pdf.xref_get_key(x, "S")[1] == f"/{TEXT_BOX}"]
+    assert sorted(numbers) == ["0", "1", "2"]
+    assert _texts(doc) == [ROWS[2]]
+
+
+@pytest.mark.parametrize("sizes", [(10, 20, 10), (10, 14, 10), (10, 10, 10)])
+def test_lines_of_any_size_keep_their_baselines(sizes):
+    src = pymupdf.open()
+    src.new_page()
+    doc = EditableDocument(src.tobytes())
+    face = FontCatalog.system().face(installed("Arial"), False, False)
+    spans = [Span("n" * (280 // size) + (BREAK if i < 2 else ""), face, size) for i, size in enumerate(sizes)]
+    doc.add_text(0, [Para(spans)], Frame(72, 300, 100))
+    baselines = [100, 100 + 1.2 * sizes[1], 100 + 1.2 * (sizes[1] + sizes[2])]
+    for _ in range(2):
+        (block,) = doc.blocks(0)
+        assert [ln.baseline for ln in block.lines] == pytest.approx(baselines, abs=0.05)
+        doc.replace_block(block, block.paras)

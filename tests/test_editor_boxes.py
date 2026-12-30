@@ -60,7 +60,7 @@ def _menu(win, item, pos) -> dict:
 
 
 def _texts(win, pno=0):
-    return sorted({b.text for b in win.doc.blocks(pno)})
+    return sorted(b.text for b in win.doc.blocks(pno))
 
 
 def test_box_menu_copies_and_the_page_menu_pastes_there(win):
@@ -147,6 +147,25 @@ def test_menu_while_editing(win):
     menu["Cut"].trigger()
     assert win.view.editor is None and _texts(win) == ["Second box"]
     assert win.doc.copied_box.paras[0].text == "My First box"
+
+
+def test_a_refused_deletion_keeps_the_text_being_edited(win, monkeypatch):
+    text = _edit(win, "First")
+    text.textCursor().insertText("My ")
+    typed = text.toPlainText()
+
+    def refuse(*_):
+        raise ValueError("no")
+
+    with monkeypatch.context() as m:
+        m.setattr(win.doc, "replace_block", refuse)
+        m.setattr(QtWidgets.QMessageBox, "warning", lambda *_: None)
+        m.setattr(QtWidgets.QMessageBox, "critical", lambda *_: None)
+        win.view.delete()
+    assert win.view.editor and win.view.editor.text is text and text.toPlainText() == typed
+    assert win.view.undo_text() and text.toPlainText() == "First box"
+    win.view.delete()
+    assert win.view.editor is None and _texts(win) == ["Second box"]
 
 
 def test_pasting_on_a_rotated_page_keeps_the_text_upright_and_inside(win):
