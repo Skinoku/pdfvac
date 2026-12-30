@@ -8,8 +8,9 @@ from collections import OrderedDict
 from pathlib import Path
 
 import pymupdf
-from PySide6.QtCore import QSettings, QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QTransform
+from PySide6.QtCore import QEvent, QLine, QPoint, QRect, QSettings, QSize, Qt, QTimer
+from PySide6.QtGui import (QAction, QColor, QCursor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap,
+                           QTransform)
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QFileDialog, QInputDialog, QListView,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox, QToolBar, QToolButton, QVBoxLayout,
                                QWidget)
@@ -19,14 +20,19 @@ from .i18n import tr
 
 THUMB = 170  # px, longest side
 CACHED = 600  # thumbnails kept in memory
+SCROLL_MARGIN = 40  # px from the top and bottom borders where a drag scrolls the list
 
 
 class PageList(QListWidget):
+    """Pages are dragged with plain mouse events: a QDrag gets no wheel events on Wayland. Files arrive as drops."""
+
+    _moving = False  # on the class: Qt calls event() during setup
+
     def __init__(self, organizer: Organizer):
         super().__init__(organizer)
         self.organizer = organizer
         self.setViewMode(QListView.ViewMode.IconMode)
-        self.setMovement(QListView.Movement.Static)  # rows are moved in dropEvent, never placed freely
+        self.setMovement(QListView.Movement.Static)  # rows are moved by the organizer, never placed freely
         self.setResizeMode(QListView.ResizeMode.Adjust)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.setIconSize(QSize(THUMB, THUMB))
@@ -34,8 +40,12 @@ class PageList(QListWidget):
         self.setUniformItemSizes(True)
         self.setDragEnabled(True)
         self.setAcceptDrops(True)
+        self.viewport().setAcceptDrops(True)  # Movement.Static turned it off
         self.setDropIndicatorShown(False)
-        self._drop: int | None = None
+        self._drag_pos: QPoint | None = None
+        self._cancelled = False
+        self._scroll_timer = QTimer(self, interval=20)
+        self._scroll_timer.timeout.connect(self._drag_scroll)
 
     def drop_row(self, pos) -> int:
         """The row before which something dropped here goes."""
@@ -47,45 +57,132 @@ class PageList(QListWidget):
                 break
         return best
 
+    def drop_bar(self, pos) -> QLine:
+        """Where the bar marking drop_row(pos) is drawn."""
+        row = self.drop_row(pos)
+        # at the end of a line the bar stays there, by the pointer, rather than at the start of the next
+        after = row > 0 and (row == self.count() or pos.y() < self.visualItemRect(self.item(row)).top())
+        r = self.visualItemRect(self.item(row - 1 if after else row))
+        gap = (self.gridSize().width() - r.width()) // 2
+        x = min(r.right() + gap, self.viewport().width() - 2) if after else max(r.left() - gap, 2)
+        return QLine(x, r.top(), x, r.bottom())
+
     def _accepts(self, event) -> bool:
-        return event.source() is self or event.mimeData().hasUrls()
+        return event.mimeData().hasUrls()
 
     def dragEnterEvent(self, event):
         event.setAccepted(self._accepts(event))
 
     def dragMoveEvent(self, event):
-        super().dragMoveEvent(event)  # scrolls near the borders
-        self._drop = self.drop_row(event.position().toPoint())
         event.setAccepted(self._accepts(event))
-        self.viewport().update()
+        if event.isAccepted():
+            self._drag_to(event.position().toPoint())
 
     def dragLeaveEvent(self, event):
-        self._drop = None
+        self._end_drag()
+
+    def startDrag(self, actions):
+        self._moving = True
+        self.viewport().setMouseTracking(True)  # to notice a release that went elsewhere
+        self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+        self._drag_to(self.viewport().mapFromGlobal(QCursor.pos()))
+
+    def mouseMoveEvent(self, event):
+        if self._cancelled and event.buttons() & Qt.MouseButton.LeftButton:
+            return
+        if not self._moving:
+            super().mouseMoveEvent(event)
+        if self._moving:
+            if event.buttons() & Qt.MouseButton.LeftButton:
+                self._drag_to(event.position().toPoint())
+            else:
+                self._end_drag()
+
+    def mousePressEvent(self, event):
+        self._cancelled = False
+        if not self._moving:
+            super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if not self._moving:
+            super().mouseReleaseEvent(event)
+        elif event.button() == Qt.MouseButton.LeftButton:
+            row = self.drop_row(event.position().toPoint())
+            self._end_drag()
+            self.organizer.move(row)
+
+    def wheelEvent(self, event):
+        super().wheelEvent(event)
+        self.viewport().update()  # the bar follows the pages under the pointer
+
+    def event(self, event):
+        if self._moving and event.type() == QEvent.Type.ShortcutOverride:
+            event.accept()  # no shortcut may change the pages in the middle of a drag
+            return True
+        return super().event(event)
+
+    def keyPressEvent(self, event):
+        if not self._moving:
+            super().keyPressEvent(event)
+        elif event.key() == Qt.Key.Key_Escape:
+            self._end_drag()
+            self._cancelled = True
+
+    def _drag_to(self, pos: QPoint) -> None:
+        self._drag_pos = pos
+        self._scroll_timer.start()
         self.viewport().update()
 
+    def _end_drag(self) -> None:
+        self._moving = False
+        self.viewport().unsetCursor()
+        self.viewport().setMouseTracking(False)
+        self._scroll_timer.stop()
+        self._drag_pos = None
+        self.viewport().update()
+
+    def _drag_scroll(self) -> None:
+        y, bottom = self._drag_pos.y(), self.viewport().height() - SCROLL_MARGIN
+        depth = min(y - SCROLL_MARGIN, 0) + max(y - bottom, 0)
+        depth = max(-SCROLL_MARGIN, min(depth, SCROLL_MARGIN))
+        if depth:
+            bar = self.verticalScrollBar()
+            bar.setValue(bar.value() + round(depth / 3))
+            self.viewport().update()
+
     def dropEvent(self, event):
-        row, self._drop = self.drop_row(event.position().toPoint()), None
-        if event.source() is self:
-            self.organizer.move(row)
-        else:
-            for url in reversed(event.mimeData().urls()):
-                if url.isLocalFile():
-                    self.organizer.insert_file(Path(url.toLocalFile()), row)
-        # a copy: Qt deletes the dragged rows after a move
+        row = self.drop_row(event.position().toPoint())
+        self._end_drag()
+        for url in reversed(event.mimeData().urls()):
+            if url.isLocalFile():
+                self.organizer.insert_file(Path(url.toLocalFile()), row)
+        # a copy: the source may delete the files after a move
         event.setDropAction(Qt.DropAction.CopyAction)
         event.accept()
-        self.viewport().update()
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if self._drop is None or not self.count():
+        if self._drag_pos is None or not self.count():
             return
-        last = self._drop >= self.count()
-        r = self.visualItemRect(self.item(min(self._drop, self.count() - 1)))
-        x = r.right() if last else r.left()
         painter = QPainter(self.viewport())
+        if self._moving:
+            self._draw_moving(painter)
         painter.setPen(QPen(QColor(40, 110, 230), 3))
-        painter.drawLine(x, r.top(), x, r.bottom())
+        painter.drawLine(self.drop_bar(self._drag_pos))
+
+    def _draw_moving(self, painter: QPainter) -> None:
+        rows, item = self.organizer.rows(), self.currentItem()
+        if item is None or not item.isSelected():
+            item = self.item(rows[0])
+        page = QRect(self._drag_pos + QPoint(12, 12), QSize(THUMB, THUMB) / 2)
+        painter.setOpacity(0.7)
+        item.icon().paint(painter, page, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        painter.setOpacity(1)
+        if len(rows) > 1:
+            badge = QRect(page.topLeft() - QPoint(8, 8), QSize(26, 20))
+            painter.fillRect(badge, QColor(40, 110, 230))
+            painter.setPen(Qt.GlobalColor.white)
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, str(len(rows)))
 
 
 class Organizer(QDialog):
