@@ -266,6 +266,77 @@ def refine(paragraphs: list[Paragraph], gray: np.ndarray, lang: str, dpi: float,
     paragraphs[:] = [p for p in paragraphs if p.lines]
 
 
+def drop_repeats(paragraphs: list[Paragraph], ink: np.ndarray) -> None:
+    """Removes the pieces of a word that were read again as words of their own, and joins two overlapping halves."""
+    lines = [ln for p in paragraphs for ln in p.lines]
+    gone: set[int] = set()
+    words = sorted((w for ln in lines for w in ln.words), key=lambda w: -_area(w.box))
+    for i, big in enumerate(words):
+        if id(big) in gone or big.conf < 50:
+            continue
+        for w in words[i + 1:]:
+            if id(w) in gone or not _h_overlap(big.box, w.box) > 0 or not _v_overlap(big.box, w.box) > 0:
+                continue
+            if _is_piece(w, big, ink):
+                gone.add(id(w))
+            elif joined := _joined(big, w):
+                big.text, big.box = joined
+                big.conf = min(big.conf, w.conf)
+                gone.add(id(w))
+    if not gone:
+        return
+    for p in paragraphs:
+        for ln in p.lines:
+            ln.words = [w for w in ln.words if id(w) not in gone]
+        p.lines = [ln for ln in p.lines if ln.words]
+        for ln in p.lines:
+            ln.box = (min(w.box[0] for w in ln.words), ln.box[1], max(w.box[2] for w in ln.words), ln.box[3])
+    paragraphs[:] = [p for p in paragraphs if p.lines]
+
+
+def _is_piece(w: Word, big: Word, ink: np.ndarray) -> bool:
+    if _h_overlap(w.box, big.box) * _v_overlap(w.box, big.box) < 0.8 * _area(w.box) \
+            or big.box[3] - big.box[1] > 2.2 * (w.box[3] - w.box[1]):
+        return False
+    # Tesseract stretches some boxes over the next word, which must not be lost: it has other letters,
+    # or a space before it
+    if not _spelled_in(w, big):
+        return False
+    y0, y1 = max(w.box[1], big.box[1]), min(w.box[3], big.box[3])
+    cols = np.nonzero(ink[y0:y1, big.box[0]:big.box[2]].any(axis=0))[0] + big.box[0]
+    own = cols[(cols >= w.box[0]) & (cols < w.box[2])]
+    if not len(own):
+        return False
+    left, right = cols[cols < w.box[0]], cols[cols >= w.box[2]]
+    space = 0.2 * (big.box[3] - big.box[1])
+    return (not len(left) or own[0] - left[-1] <= space) and (not len(right) or right[0] - own[-1] <= space)
+
+
+def _spelled_in(w: Word, big: Word) -> bool:
+    """Whether the letters are some of the bigger word's; cut ones are often misread."""
+    n = len(w.text)
+    if w.text in big.text:
+        return True
+    if n == 1:  # a sliver of a letter
+        height, width = big.box[3] - big.box[1], big.box[2] - big.box[0]
+        return w.text.isalnum() and w.box[2] - w.box[0] < 0.8 * min(width / len(big.text), 0.7 * height)
+    return n > 2 and any(3 * sum(a == b for a, b in zip(w.text, big.text[i:])) >= 2 * n
+                         for i in range(len(big.text) - n + 1))
+
+
+def _joined(a: Word, b: Word) -> tuple[str, tuple[int, int, int, int]] | None:
+    """Profi + roficiency: the text and box of the whole word."""
+    if a.box[0] > b.box[0]:
+        a, b = b, a
+    if a.box[2] >= b.box[2] or _v_overlap(a.box, b.box) < 0.6 * min(a.box[3] - a.box[1], b.box[3] - b.box[1]):
+        return None
+    shared = next((n for n in range(min(len(a.text), len(b.text)) - 1, 2, -1) if a.text.endswith(b.text[:n])), 0)
+    letter = (b.box[2] - b.box[0]) / len(b.text)
+    if not shared or not 0.5 < _h_overlap(a.box, b.box) / (shared * letter) < 1.6:
+        return None
+    return a.text + b.text[shared:], (a.box[0], min(a.box[1], b.box[1]), b.box[2], max(a.box[3], b.box[3]))
+
+
 def _line_at(box, lines: list[Line]) -> Line | None:
     """The line a word belongs to: of those at its height, the nearest sideways, as columns are often aligned."""
     best = max((_v_overlap(box, ln.box) for ln in lines), default=0)
@@ -282,6 +353,14 @@ def _iou(a, b) -> float:
     inter = ix * iy
     union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
     return inter / union if union else 0.0
+
+
+def _area(b) -> float:
+    return (b[2] - b[0]) * (b[3] - b[1])
+
+
+def _h_overlap(a, b) -> float:
+    return min(a[2], b[2]) - max(a[0], b[0])
 
 
 def _v_overlap(a, b) -> float:

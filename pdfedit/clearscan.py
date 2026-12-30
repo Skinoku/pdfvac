@@ -258,6 +258,7 @@ def _recognize(rgb: np.ndarray, dpi: float, opts: Options, final: bool,
     if not final and not nearly_blank and _looks_unreadable(paragraphs):
         return None
     ocr.refine(paragraphs, ocr_input, opts.lang, dpi)
+    ocr.drop_repeats(paragraphs, ink)
     ocr.fix_bars(paragraphs)
     ocr.fix_plus_minus(paragraphs, ink)
     ocr.fix_times(paragraphs, ink)

@@ -300,7 +300,10 @@ def identify(paragraphs: list[Paragraph], dark: np.ndarray, catalog: FontCatalog
     for g, gs, fit, face, limit in judged:
         if fit.deviation > limit and rough and known and not force:
             faces = [catalog.face(fam, b, i) for fam in known for b, i in STYLES if catalog.has_style(fam, b, i)]
-            again, reused = min(((deviation(gs, f, (fit.blur,)), f) for f in faces), key=lambda t: _cost(t[0]))
+            again = [(deviation(gs, f, (fit.blur,)), f) for f in faces]
+            if face.family in known:  # found by a finer comparison than this one
+                again.append((fit, face))
+            again, reused = min(again, key=lambda t: _cost(t[0]))
             if again.deviation <= REUSED * limit:
                 fit, face, limit = again, reused, math.inf
         # one-off letters of a rough scan prove nothing
