@@ -151,3 +151,38 @@ def test_lines_of_any_size_keep_their_baselines(sizes):
         (block,) = doc.blocks(0)
         assert [ln.baseline for ln in block.lines] == pytest.approx(baselines, abs=0.05)
         doc.replace_block(block, block.paras)
+
+
+def test_a_tree_with_repeated_nodes_is_left_alone():
+    src = pymupdf.open(stream=_tagged())
+    root = int(src.xref_get_key(src.pdf_catalog(), "StructTreeRoot")[1].split()[0])
+    node = _object(src, "<< /Nums [0 [null]] >>")
+    for _ in range(3):
+        node = _object(src, f"<< /Kids [{node} 0 R {node} 0 R] >>")
+    src.xref_set_key(root, "ParentTree", f"{node} 0 R")
+    assert add_text_box(src, src[0]) is None
+
+
+@pytest.mark.parametrize("content, mcid", [
+    (rb"BT (/MCID 1000) Tj (a \) (/MCID 1000) b) Tj ET", 0),
+    (b"% /MCID 1000\n/P << /MCID 4 >> BDC EMC", 5),
+    (b"/P << /ActualText (50% \\() /MCID 4 >> BDC EMC", 5),
+    (b"BI /W 1 /H 1 /BPC 8 /CS /G ID ( EI /P << /MCID 4 >> BDC (a) Tj EMC", 5),
+    (b"(open /P << /MCID 4 >> BDC EMC", 5),
+])
+def test_only_marked_content_takes_numbers(content, mcid):
+    src = pymupdf.open()
+    page = src.new_page()
+    page.insert_text((72, 60), "x")
+    src.update_stream(page.get_contents()[0], content)
+    assert add_text_box(src, page) == mcid
+
+
+@pytest.mark.parametrize("number", ["5000000", "9" * 5000])
+def test_a_huge_number_leaves_the_document_alone(number):
+    src = pymupdf.open()
+    page = src.new_page()
+    page.insert_text((72, 60), "x")
+    src.update_stream(page.get_contents()[0], f"/P << /MCID {number} >> BDC EMC".encode())
+    assert add_text_box(src, page) is None
+    assert src.xref_get_key(src.pdf_catalog(), "StructTreeRoot")[0] == "null"

@@ -8,11 +8,17 @@ import pymupdf
 
 from .writer import _new_object, resources_dict
 
-_MCID = re.compile(r"/MCID\s+(\d+)")
+_MCID = re.compile(r"/MCID\s+(\d{1,9})")
+_STRING = r"\((?:[^\\()]|\\.)*\)"
+for _ in range(3):  # parentheses inside strings
+    _STRING = rf"\((?:[^\\()]|\\.|{_STRING})*\)"
+# a stray parenthesis in an inline image must not hide the numbers after it
+_NOT_CODE = re.compile(rf"{_STRING}|%[^\r\n]*|(?<![/\w])ID\s.*?(?:\sEI\b|\Z)", re.S)
 _REF = re.compile(r"(\d+) \d+ R\b")
 _ENTRY = re.compile(r"\s*(\d+)\s*(\[[^\[\]]*\]|\d+ \d+ R\b|null)")
 TEXT_BOX = "PdfeditBox"  # the tag of what the editor writes; other programs see a P
-MAX_DEPTH = 20  # damaged trees can loop
+MAX_DEPTH = 20
+MAX_MCID = 20_000  # the parent tree lists every number up to the one used
 
 
 def _own(doc: pymupdf.Document, xref: int, key: str, default: str) -> int:
@@ -38,20 +44,21 @@ def _append(doc: pymupdf.Document, xref: int, key: str, item: str) -> None:
     doc.xref_set_key(xref, key, f"[{old} {item}]")
 
 
-def _leaves(doc: pymupdf.Document, xref: int, depth: int = 0) -> Iterator[tuple[int, dict[int, str]]]:
+def _leaves(doc: pymupdf.Document, xref: int, seen: set[int], depth: int = 0) -> Iterator[tuple[int, dict[int, str]]]:
     """The nodes of a number tree that hold entries. Raises ValueError when they can't be read."""
     def array(key: str) -> str:
         kind, val = doc.xref_get_key(xref, key)
         return doc.xref_object(int(val.split()[0]), compressed=True) if kind == "xref" else val if kind == "array" else ""
 
-    if depth > MAX_DEPTH:
-        raise ValueError("number tree too deep")
+    if depth > MAX_DEPTH or xref in seen:
+        raise ValueError("number tree too deep or with repeated nodes")
+    seen.add(xref)
     if nums := array("Nums").strip()[1:-1]:
         if _ENTRY.sub("", nums).strip():
             raise ValueError("unexpected number tree")
         yield xref, {int(k): v for k, v in _ENTRY.findall(nums)}
     for kid in _REF.findall(array("Kids")):
-        yield from _leaves(doc, int(kid), depth + 1)
+        yield from _leaves(doc, int(kid), seen, depth + 1)
 
 
 def _first_free(doc: pymupdf.Document, page: pymupdf.Page) -> int:
@@ -62,7 +69,7 @@ def _first_free(doc: pymupdf.Document, page: pymupdf.Page) -> int:
         props = doc.xref_object(int(props.split()[0]), compressed=True)
     texts = [page.read_contents().decode("latin-1"), props,
              *(doc.xref_object(int(x), compressed=True) for x in _REF.findall(props))]
-    return max((int(n) for text in texts for n in _MCID.findall(text)), default=-1) + 1
+    return max((int(n) for text in texts for n in _MCID.findall(_NOT_CODE.sub(" ", text))), default=-1) + 1
 
 
 def _left_by_undo(doc: pymupdf.Document, page: pymupdf.Page, entries: dict[int, str]) -> int | None:
@@ -81,13 +88,15 @@ def add_text_box(doc: pymupdf.Document, page: pymupdf.Page) -> int | None:
     """Registers a new text box and returns its MCID, None when the document's structure can't be extended.
 
     Undoing an edit leaves its number taken, so that redoing it finds its box again."""
+    mcid = _first_free(doc, page)
+    if mcid > MAX_MCID:
+        return None
     root = _own(doc, doc.pdf_catalog(), "StructTreeRoot", "<< /Type /StructTreeRoot >>")
     tree = _own(doc, root, "ParentTree", "<< /Nums [] >>")
     try:
-        leaves = list(_leaves(doc, tree))
+        leaves = list(_leaves(doc, tree, set()))
     except ValueError:
         return None
-    mcid = _first_free(doc, page)
     kind, val = doc.xref_get_key(page.xref, "StructParents")
     key = int(val) if kind == "int" else None
     if not any(key in e for _, e in leaves):
