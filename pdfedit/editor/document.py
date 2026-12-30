@@ -19,6 +19,7 @@ from ..content import Glyph, erased_others, glyphs_at, moved, page_glyphs, place
 from ..fonts import FontCatalog, FontFace, metrics
 from ..recreate import PREFIX, load_face
 from ..retouch import Fragment, Region, erase, lift, mark_at, place
+from ..structure import TEXT_BOX
 from ..writer import FontSet, erase_text, resources_dict
 from .typeset import BREAK, Frame, Para, Span, flatten, typeset
 
@@ -121,15 +122,15 @@ def _editable(ln: dict) -> bool:
 
 
 def _text_groups(blocks: list[dict]):
-    """Yields (text blocks, whether they form one tagged paragraph)."""
+    """Yields (text blocks, the tag of the paragraph they form or None)."""
     for b in blocks:
         if b["type"] == 0:
-            yield [b], False
+            yield [b], None
         elif b["type"] == 2:
             if b.get("std") in _PARA_TAGS:
                 inner = list(_text_blocks(b["blocks"]))
                 if inner:
-                    yield inner, True
+                    yield inner, b.get("raw") or b["std"]
             else:
                 yield from _text_groups(b["blocks"])
 
@@ -142,10 +143,10 @@ def _text_blocks(blocks: list[dict]):
             yield from _text_blocks(b["blocks"])
 
 
-def _rows(lines: list[dict]) -> list[dict] | None:
+def _rows(lines: list[dict], whole: bool = False) -> list[dict] | None:
     """A tagged paragraph's lines, with the pieces MuPDF split at wide (justified) gaps joined again.
 
-    None when a row has a gap no paragraph has (form fields, table cells): those stay apart."""
+    None when a row has a gap no paragraph has (form fields, table cells): those stay apart, unless `whole`."""
     rows: list[list[dict]] = []
     for ln in sorted(lines, key=lambda ln: (ln["spans"][0]["origin"][1], ln["bbox"][0])):
         size = ln["spans"][0]["size"]
@@ -158,7 +159,7 @@ def _rows(lines: list[dict]) -> list[dict] | None:
         row.sort(key=lambda ln: ln["bbox"][0])
         for a, b in zip(row, row[1:]):
             gap = b["bbox"][0] - a["bbox"][2]
-            if gap < -1 or gap > 2.5 * b["spans"][0]["size"]:
+            if not whole and (gap < -1 or gap > 2.5 * b["spans"][0]["size"]):
                 return None
         bbox = pymupdf.Rect(row[0]["bbox"])
         for ln in row[1:]:
@@ -252,9 +253,11 @@ def _same_size(lines: list[TextLine]) -> list[list[TextLine]]:
     return out
 
 
-def _cells(stacks: list[list[TextLine]]) -> list[list[TextLine]]:
-    """Cuts the columns of a table into cells: narrow lines, far apart, with other text on their rows."""
-    rows = sorted(ln.baseline for lines in stacks for ln in lines)
+def _cells(stacks: list[list[TextLine]], boxes: list[list[TextLine]]) -> list[list[TextLine]]:
+    """Cuts the columns of a table into cells: narrow lines, far apart, with other text on their rows.
+
+    `boxes` only count as such text."""
+    rows = sorted(ln.baseline for lines in stacks + boxes for ln in lines)
 
     def beside(ln: TextLine) -> bool:
         near = 0.35 * ln.spans[0].size
@@ -518,13 +521,16 @@ class EditableDocument:
         return out
 
     def _text_blocks(self, pno: int, content: list[dict]) -> list[TextBlock]:
-        stacks = []
-        for group, tagged in _text_groups(content):
+        stacks, boxes = [], []
+        for group, tag in _text_groups(content):
             raw = [[ln for ln in b["lines"] if _editable(ln)] for b in group]
-            rows = _rows([ln for r in raw for ln in r]) if tagged else None
+            rows = _rows([ln for r in raw for ln in r], tag == TEXT_BOX) if tag else None
+            if rows and tag == TEXT_BOX:
+                boxes.append([ln for ln in map(self._line, rows) if ln])
+                continue
             for col in [rows] if rows else [c for r in raw for c in _columns(r)]:
                 stacks += _same_size([ln for ln in map(self._line, col) if ln])
-        return [_build_block(pno, lines, self._measure) for lines in _cells(stacks)]
+        return [_build_block(pno, lines, self._measure) for lines in _cells(stacks, boxes) + boxes if lines]
 
     def _line(self, ln: dict) -> TextLine | None:
         # invisible text sits on words kept as scanned images (ClearScan's handwriting, an OCR layer):
