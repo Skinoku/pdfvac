@@ -219,6 +219,7 @@ class _Recognized:
     wb: np.ndarray  # white-balanced, deskewed page
     norm: np.ndarray
     ink: np.ndarray
+    flipped: np.ndarray  # boxes whose light text is dark in norm and ink
     rules: list
     rule_mask: np.ndarray
     paragraphs: list
@@ -245,6 +246,7 @@ def _recognize(rgb: np.ndarray, dpi: float, opts: Options, final: bool,
     wb = imaging.white_balance(rgb, paper)
     gray = imaging.to_gray(wb)
     norm = imaging.normalize(gray, imaging.background(gray, dpi))
+    flipped = imaging.flip_reversed(gray, norm, dpi)
     ink = imaging.binarize(norm)
     rules, rule_mask = imaging.find_rules(ink, norm, wb, dpi)
     crossing = imaging.crossing_ink(ink, rule_mask, dpi)
@@ -269,7 +271,7 @@ def _recognize(rgb: np.ndarray, dpi: float, opts: Options, final: bool,
         if zone.keep:
             own, original = zone.claim(paragraphs, excluded, dpi)
             rules = _clip_rules(rules, own)
-    return _Recognized(wb, norm, ink, rules, rule_mask, paragraphs, ordered, excluded, own, original,
+    return _Recognized(wb, norm, ink, flipped, rules, rule_mask, paragraphs, ordered, excluded, own, original,
                        zone.drift if own is not None else 0.0)
 
 
@@ -406,7 +408,8 @@ def _stencils(rec: _Recognized, dark: np.ndarray, text_mask: np.ndarray, kept: n
         c = centroids[found]
         # whole letters only: a neighbour's descender stays with its own word
         found = found[(found > 0) & (c[:, 0] >= x0) & (c[:, 0] < x1) & (c[:, 1] >= y0) & (c[:, 1] < y1)]
-        if w.conf < opts.suspect_conf or not len(found):
+        # stencils only darken: light text stays in the picture of its box
+        if w.conf < opts.suspect_conf or not len(found) or rec.flipped[y0:y1, x0:x1].mean() > 0.5:
             kept[y0:y1, x0:x1] = True
             continue
         layer = next((m for color, m in layers if max(abs(a - b) for a, b in zip(color, w.color)) < 40), None)
@@ -519,6 +522,8 @@ def _snap(c: np.ndarray) -> tuple[int, int, int]:
     c = np.asarray(c, np.float32)
     if float(c.mean()) < 90 and float(c.max() - c.min()) < 30:
         return 0, 0, 0
+    if float(c.min()) > 240:
+        return 255, 255, 255
     return tuple(int(round(v)) for v in c)
 
 

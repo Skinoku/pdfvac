@@ -43,3 +43,43 @@ def test_two_level_and_blank_pages():
     assert not imaging.binarize(page).any()
     page[:10] = 0
     assert (imaging.binarize(page) == (page == 0)).all()
+
+
+def _flip(gray):
+    norm = imaging.normalize(gray, imaging.background(gray, 300))
+    return imaging.flip_reversed(gray, norm, 300), norm
+
+
+def test_light_text_on_a_dark_box_is_flipped():
+    gray = np.full((400, 1200), 255, np.uint8)
+    gray[100:150, 100:1100] = 130
+    cv2.putText(gray, "REVERSED", (120, 141), cv2.FONT_HERSHEY_SIMPLEX, 1.2, 255, 4)
+    cv2.putText(gray, "normal", (120, 250), cv2.FONT_HERSHEY_SIMPLEX, 1.2, 0, 4)
+    before = imaging.normalize(gray, imaging.background(gray, 300))
+    flipped, norm = _flip(gray)
+    assert flipped[125, 600] and not flipped[240].any()
+    assert norm[125, 900] == 255 and norm[105:145, 120:400].min() < 30
+    assert (norm[200:] == before[200:]).all()
+
+
+def test_letters_touching_the_edge_of_the_box_are_flipped():
+    gray = np.full((400, 1200), 255, np.uint8)
+    gray[100:150, 100:1100] = 130
+    for x in range(200, 900, 40):
+        gray[96:140, x:x + 8] = 255
+    flipped, norm = _flip(gray)
+    assert flipped[125, 600] and norm[125, 204] < 30
+
+
+def test_what_is_not_reversed_text_is_not_flipped():
+    plain = np.full((400, 1200), 255, np.uint8)
+    plain[100:150, 100:1100] = 130
+    dark_text = plain.copy()
+    cv2.putText(dark_text, "TOTAL", (120, 141), cv2.FONT_HERSHEY_SIMPLEX, 1.2, 0, 4)
+    letter = np.full((400, 1200), 255, np.uint8)
+    cv2.putText(letter, "B", (100, 350), cv2.FONT_HERSHEY_SIMPLEX, 11, 0, 60)
+    photo = np.full((400, 1200), 255, np.uint8)
+    yy, xx = np.mgrid[0:300, 0:900]
+    photo[50:350, 100:1000] = (110 + 70 * np.sin(xx / 40) * np.cos(yy / 30)).astype(np.uint8)
+    for gray in (plain, dark_text, letter, photo, _text_lines()):
+        assert not _flip(gray)[0].any()

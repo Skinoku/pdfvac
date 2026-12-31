@@ -6,6 +6,9 @@ import numpy as np
 
 from .model import RGB, Rule
 
+MIN_CONTRAST = 40  # grey levels between reversed text and its ground
+MIN_FLAT = 0.78  # share of the ground close to its median: photos vary more
+
 
 def to_gray(rgb: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
@@ -36,6 +39,53 @@ def paper_color(rgb: np.ndarray, gray: np.ndarray) -> RGB:
 def white_balance(rgb: np.ndarray, paper: RGB) -> np.ndarray:
     levels = np.arange(256, dtype=np.float32)[:, None] * (255.0 / np.maximum(np.array(paper, np.float32), 1))
     return cv2.LUT(rgb, np.clip(levels, 0, 255).astype(np.uint8)[:, None, :])
+
+
+def flip_reversed(gray: np.ndarray, norm: np.ndarray, dpi: float) -> np.ndarray:
+    """Makes light text on dark filled boxes dark on white in `norm`, in place. Returns the mask of those boxes."""
+    flipped = np.zeros(gray.shape, bool)
+    smooth = cv2.GaussianBlur(gray, (0, 0), dpi / 300)
+    # long runs only: the outlines of tables and forms would tie a box to what is around it
+    run = cv2.getStructuringElement(cv2.MORPH_RECT, (int(dpi / 10), 1))
+    solid = cv2.morphologyEx((smooth < 190).astype(np.uint8), cv2.MORPH_OPEN, run)
+    outlines, _ = cv2.findContours(solid, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    edge = max(2, int(dpi / 100))
+    for outline in outlines:
+        x, y, w, h = cv2.boundingRect(outline)
+        if w < dpi / 4 or h < dpi / 15:
+            continue
+        # the hull, as letters that touch the edge of the box open its outline
+        hull = cv2.convexHull(outline)
+        if cv2.contourArea(hull) < 0.85 * (w - 1) * (h - 1) or cv2.contourArea(outline) < 0.5 * cv2.contourArea(hull):
+            continue
+        box = cv2.fillConvexPoly(np.zeros((h, w), np.uint8), hull - (x, y), 1)
+        inner = cv2.erode(box, np.ones((2 * edge + 1, 2 * edge + 1), np.uint8), borderValue=0).astype(bool)
+        win = np.s_[y:y + h, x:x + w]
+        values = smooth[win][inner]
+        if not len(values):
+            continue
+        ground = float(np.median(values))
+        light = inner & (smooth[win] > ground + MIN_CONTRAST)
+        share = light.sum() / len(values)
+        if not 0.002 < share < 0.45 or (values < ground - MIN_CONTRAST).mean() > share / 4:
+            continue
+        rest = values[values <= ground + MIN_CONTRAST]
+        flat = (np.abs(rest - ground) < 15).mean()
+        _, _, stats, _ = cv2.connectedComponentsWithStats(light.astype(np.uint8), connectivity=8)
+        letters = (stats[1:, cv2.CC_STAT_HEIGHT] > dpi / 40).sum()
+        # a photo, or the holes and notches of a big black letter
+        if flat < MIN_FLAT or letters < (3 if w > 1.5 * h else 6):
+            continue
+        ground += min(20.0, 1.5 * float(rest.std()))
+        text = np.clip((gray[win] - ground) / (np.percentile(gray[win][light], 75) - ground), 0, 1)
+        y0, x0 = max(0, y - edge), max(0, x - edge)
+        around = np.s_[y0:y + h + edge, x0:x + w + edge]
+        zone = np.zeros(gray[around].shape, np.uint8)
+        zone[y - y0:y - y0 + h, x - x0:x - x0 + w] = box
+        norm[around][cv2.dilate(zone, np.ones((2 * edge + 1, 2 * edge + 1), np.uint8)) > 0] = 255
+        norm[win][inner] = (255 * (1 - text[inner])).astype(np.uint8)
+        flipped[win] |= box > 0
+    return flipped
 
 
 def binarize(norm: np.ndarray) -> np.ndarray:

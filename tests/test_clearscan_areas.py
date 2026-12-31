@@ -118,7 +118,7 @@ def test_scanned_ink_matches_the_weight_of_the_original():
     ink = clearscan.imaging.binarize(norm)
     dark = (255.0 - norm) / 255
     par = Paragraph([Line([Word("text", box, 90)], box)], box)
-    rec = clearscan._Recognized(crop, norm, ink, [], ink & False, [], [par], [par], None, None)
+    rec = clearscan._Recognized(crop, norm, ink, ink & False, [], ink & False, [], [par], [par], None, None)
     fig, = clearscan._stencils(rec, dark.astype(np.float32), ink.copy(), ink.copy(), Options())
     doc = pymupdf.open()
     xref = doc.get_new_xref()

@@ -51,6 +51,23 @@ def test_columns_table_low_resolution(tmp_path):
     assert len(pymupdf.open(out)[0].get_drawings()) == 6  # table rules + underline as vectors
 
 
+@needs_tesseract("eng")
+@pytest.mark.parametrize("handwriting", ["image", "text"])
+def test_reversed_text_keeps_its_colour_and_background(tmp_path, handwriting):
+    doc = pymupdf.open(stream=make_born_digital()[0])
+    doc[0].draw_rect((72, 600, 523, 616), color=None, fill=(0.5, 0.5, 0.5))
+    doc[0].insert_text((78, 612), "Declarations required for the claim", fontname="hebo", fontsize=11, color=(1, 1, 1))
+    src, out = tmp_path / "scan.pdf", tmp_path / "out.pdf"
+    src.write_bytes(scan(doc.tobytes()))
+    convert(src, out, Options(lang="eng", jobs=1, handwriting=handwriting))
+    page = pymupdf.open(out)[0]
+    spans = [s for b in page.get_text("dict")["blocks"] for ln in b.get("lines", []) for s in ln["spans"]]
+    white = [s for s in spans if s["color"] == 0xffffff and s["alpha"]]
+    assert "".join(s["text"] for s in white).split() == "Declarations required for the claim".split()
+    pix = page.get_pixmap(dpi=72)
+    assert all(abs(v - 128) < 25 for v in pix.pixel(450, 608))
+
+
 def test_sideways_fragments_trigger_orientation_check():
     from pdfedit.clearscan import _looks_unreadable
     from pdfedit.model import Line, Paragraph, Word
