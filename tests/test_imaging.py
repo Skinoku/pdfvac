@@ -69,6 +69,8 @@ def test_letters_touching_the_edge_of_the_box_are_flipped():
         gray[96:140, x:x + 8] = 255
     flipped, norm = _flip(gray)
     assert flipped[125, 600] and norm[125, 204] < 30
+    assert norm[101:125, 204].max() < 30
+    assert (norm[100:150, 920:1100] == 255).all() and (norm[140:150, 220:900] == 255).all()
 
 
 def test_what_is_not_reversed_text_is_not_flipped():

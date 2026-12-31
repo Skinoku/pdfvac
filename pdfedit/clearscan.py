@@ -408,15 +408,16 @@ def _stencils(rec: _Recognized, dark: np.ndarray, text_mask: np.ndarray, kept: n
         c = centroids[found]
         # whole letters only: a neighbour's descender stays with its own word
         found = found[(found > 0) & (c[:, 0] >= x0) & (c[:, 0] < x1) & (c[:, 1] >= y0) & (c[:, 1] < y1)]
-        # stencils only darken: light text stays in the picture of its box
-        if w.conf < opts.suspect_conf or not len(found) or rec.flipped[y0:y1, x0:x1].mean() > 0.5:
+        strokes = np.isin(labels[y0:y1, x0:x1], found)
+        # stencils only darken: light text, even part of a word, stays in the picture of its box
+        if w.conf < opts.suspect_conf or not len(found) or (strokes & rec.flipped[y0:y1, x0:x1]).any():
             kept[y0:y1, x0:x1] = True
             continue
         layer = next((m for color, m in layers if max(abs(a - b) for a, b in zip(color, w.color)) < 40), None)
         if layer is None:
             layer = np.zeros(rec.ink.shape, np.uint8)
             layers.append((w.color, layer))
-        layer[y0:y1, x0:x1] |= np.isin(labels[y0:y1, x0:x1], found)
+        layer[y0:y1, x0:x1] |= strokes
     out = []
     for color, layer in layers:
         halo = cv2.dilate(layer, np.ones((5, 5), np.uint8)).astype(bool)

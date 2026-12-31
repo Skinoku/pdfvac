@@ -41,6 +41,18 @@ def white_balance(rgb: np.ndarray, paper: RGB) -> np.ndarray:
     return cv2.LUT(rgb, np.clip(levels, 0, 255).astype(np.uint8)[:, None, :])
 
 
+def _reaching_edge(light: np.ndarray, bright: np.ndarray, inner: np.ndarray, edge: int) -> np.ndarray:
+    """The ends, in the band around `inner`, of the strokes that leave it: straight on, not along the box's blurred rim."""
+    cross = cv2.getStructuringElement(cv2.MORPH_CROSS, (3, 3))
+    rim = inner & ~cv2.erode(inner.astype(np.uint8), cross, borderValue=0).astype(bool)
+    grown = (light & rim).astype(np.uint8)
+    straight = cv2.getStructuringElement(cv2.MORPH_CROSS, (2 * edge + 1, 2 * edge + 1))
+    allowed = cv2.dilate(grown, straight) & bright
+    for _ in range(edge):
+        grown = cv2.dilate(grown, cross) & allowed
+    return grown.astype(bool) & ~inner
+
+
 def flip_reversed(gray: np.ndarray, norm: np.ndarray, dpi: float) -> np.ndarray:
     """Makes light text on dark filled boxes dark on white in `norm`, in place. Returns the mask of those boxes."""
     flipped = np.zeros(gray.shape, bool)
@@ -83,7 +95,9 @@ def flip_reversed(gray: np.ndarray, norm: np.ndarray, dpi: float) -> np.ndarray:
         zone = np.zeros(gray[around].shape, np.uint8)
         zone[y - y0:y - y0 + h, x - x0:x - x0 + w] = box
         norm[around][cv2.dilate(zone, np.ones((2 * edge + 1, 2 * edge + 1), np.uint8)) > 0] = 255
-        norm[win][inner] = (255 * (1 - text[inner])).astype(np.uint8)
+        bright = box & (smooth[win] > np.median(values) + MIN_CONTRAST)
+        shown = inner | _reaching_edge(light, bright, inner, edge)
+        norm[win][shown] = (255 * (1 - text[shown])).astype(np.uint8)
         flipped[win] |= box > 0
     return flipped
 
