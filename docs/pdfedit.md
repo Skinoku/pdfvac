@@ -39,7 +39,9 @@ python -m pdfedit clearscan scan.pdf --background keep   # keep paper texture
    badly, turned to the orientation that reads best.
 2. **Rules**: long thin lines on plain paper are detected first and removed
    before OCR; they become vector strokes. Faint lines that scanned broken are
-   joined, and letters crossing an underline are kept whole.
+   joined, and letters crossing an underline are kept whole. Light text on dark
+   filled boxes, such as white headings on grey bands, is read as if it were dark
+   on white; it is written in its own colour, over the box, which stays an image.
 3. **OCR**: Tesseract hOCR; doubtful words, and digits or letters standing alone,
    are re-read on a separate sheet in a single extra call. Lines are split at column gutters and regrouped into
    blocks and paragraphs, ordered by a widest-gap XY-cut.
@@ -74,7 +76,8 @@ stay in the image and get invisible text on top, as Acrobat does with its
 
 ## Limitations
 
-- Light text on dark backgrounds is not recognized as text (it stays in the image).
+- Light text on a dark background is converted only on roughly rectangular boxes of
+  an even colour; over photos, gradients and other shapes it stays in the image.
 - A font is recreated only when the page shows at least 8 different letters of
   it (on rough scans, each at least 3 times); shorter texts use the closest
   installed font. `--fonts recreate` has no such minimum, but needs letters
