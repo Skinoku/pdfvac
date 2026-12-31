@@ -53,6 +53,48 @@ def _reaching_edge(light: np.ndarray, bright: np.ndarray, inner: np.ndarray, edg
     return grown.astype(bool) & ~inner
 
 
+def _white_fields(light: np.ndarray, dark: np.ndarray, bright: np.ndarray, dpi: float) -> np.ndarray:
+    """The light areas that are paper, like the blanks of a form, rather than letters."""
+    fields = np.zeros(light.shape, np.uint8)
+    blanks, tallest = [], 0
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(light.astype(np.uint8), connectivity=8)
+    for i in range(1, n):
+        x, y, w, h, _ = stats[i]
+        if h < dpi / 25 or w < h / 2:
+            tallest = max(tallest, h)
+            continue
+        win = np.s_[y:y + h, x:x + w]
+        outline, _ = cv2.findContours((labels[win] == i).astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        hull = cv2.fillConvexPoly(np.zeros((h, w), np.uint8), cv2.convexHull(outline[0]), 1).astype(bool)
+        inked = dark[win][hull].mean()
+        ground = 1 - light[win][hull].mean() - inked
+        # letters show the ground in their counters and notches, or at least dim there when blurred
+        core = cv2.erode(hull.astype(np.uint8), np.ones((5, 5), np.uint8), borderValue=0).astype(bool)
+        roomy = w > 1.5 * h or h > dpi / 6  # a smudged letter can hold dark specks too
+        if hull.mean() > 0.85 and inked > 0.01 and ground < 0.25 and roomy:
+            fields[win] |= hull
+        elif hull.mean() > 0.85 and ground < 0.04 and core.any() and bright[win][core].mean() > 0.98:
+            blanks.append((h, win, hull))
+        else:
+            tallest = max(tallest, h)
+    for h, win, hull in blanks:
+        if h > tallest / 2:  # not a full stop or a dash
+            fields[win] |= hull
+    return fields.astype(bool)
+
+
+def _ink_outside(dark: np.ndarray, box: np.ndarray, band: np.ndarray) -> np.ndarray:
+    """Dark marks near the box, but not the bumps of its ragged edge."""
+    n, labels = cv2.connectedComponents((dark & ~box).astype(np.uint8), connectivity=8)
+    touching = np.zeros(n, bool)
+    touching[labels[cv2.dilate(box.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0]] = True
+    beyond = np.zeros(n, bool)
+    beyond[labels[~band]] = True
+    keep = ~touching | beyond
+    keep[0] = False
+    return cv2.dilate(keep[labels].astype(np.uint8), np.ones((3, 3), np.uint8)).astype(bool) & ~box
+
+
 def flip_reversed(gray: np.ndarray, norm: np.ndarray, dpi: float) -> np.ndarray:
     """Makes light text on dark filled boxes dark on white in `norm`, in place. Returns the mask of those boxes."""
     flipped = np.zeros(gray.shape, bool)
@@ -78,8 +120,23 @@ def flip_reversed(gray: np.ndarray, norm: np.ndarray, dpi: float) -> np.ndarray:
             continue
         ground = float(np.median(values))
         light = inner & (smooth[win] > ground + MIN_CONTRAST)
-        share = light.sum() / len(values)
-        if not 0.002 < share < 0.45 or (values < ground - MIN_CONTRAST).mean() > share / 4:
+        if not 0 < light.sum() < 0.45 * len(values):
+            continue
+        dark = inner & (smooth[win] < ground - MIN_CONTRAST)
+        full = np.percentile(smooth[win][light], 75)
+        fields = _white_fields(light, dark, smooth[win] > (ground + full) / 2, dpi)
+        near = np.ones((3, 3), np.uint8)
+        rim = inner & ~cv2.erode(inner.astype(np.uint8), near, borderValue=0).astype(bool)
+        inner &= ~fields
+        light &= inner
+        # not the box's darker border, nor the shadows and smudges of the light letters
+        _, labels = cv2.connectedComponents(dark.astype(np.uint8), connectivity=8)
+        beside = cv2.dilate(light.astype(np.uint8), near, iterations=2).astype(bool)
+        inked = dark & ~np.isin(labels, labels[(rim | beside) & dark])
+        dark &= inner
+        values = smooth[win][inner]
+        share = light.sum() / max(len(values), 1)
+        if share < 0.002 or (values < ground - MIN_CONTRAST).mean() > share / 4:
             continue
         rest = values[values <= ground + MIN_CONTRAST]
         flat = (np.abs(rest - ground) < 15).mean()
@@ -90,15 +147,23 @@ def flip_reversed(gray: np.ndarray, norm: np.ndarray, dpi: float) -> np.ndarray:
             continue
         ground += min(20.0, 1.5 * float(rest.std()))
         text = np.clip((gray[win] - ground) / (np.percentile(gray[win][light], 75) - ground), 0, 1)
-        y0, x0 = max(0, y - edge), max(0, x - edge)
-        around = np.s_[y0:y + h + edge, x0:x + w + edge]
+        original = norm[win].copy()
+        margin = 2 * edge
+        y0, x0 = max(0, y - margin), max(0, x - margin)
+        around = np.s_[y0:y + h + margin, x0:x + w + margin]
         zone = np.zeros(gray[around].shape, np.uint8)
         zone[y - y0:y - y0 + h, x - x0:x - x0 + w] = box
-        norm[around][cv2.dilate(zone, np.ones((2 * edge + 1, 2 * edge + 1), np.uint8)) > 0] = 255
-        bright = box & (smooth[win] > np.median(values) + MIN_CONTRAST)
+        band = cv2.dilate(zone, np.ones((2 * edge + 1, 2 * edge + 1), np.uint8)) > 0
+        norm[around][band & ~_ink_outside(smooth[around] < 190, zone > 0, band)] = 255
+        bright = box & ~fields & (smooth[win] > np.median(values) + MIN_CONTRAST)
         shown = inner | _reaching_edge(light, bright, inner, edge)
         norm[win][shown] = (255 * (1 - text[shown])).astype(np.uint8)
-        flipped[win] |= box > 0
+        inked = cv2.dilate((inked & inner).astype(np.uint8), near).astype(bool) & inner
+        norm[win][inked] = np.minimum(norm[win], original)[inked]
+        # without their blurred border, which would become an outline
+        paper = cv2.erode(fields.astype(np.uint8), near, iterations=2, borderValue=0).astype(bool)
+        norm[win][paper] = original[paper]
+        flipped[win] |= (box > 0) & ~fields
     return flipped
 
 
