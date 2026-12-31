@@ -7,8 +7,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("PDFEDIT_LANG", "en")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 
-from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl  # noqa: E402
-from PySide6.QtGui import QDropEvent  # noqa: E402
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl  # noqa: E402
+from PySide6.QtGui import (QContextMenuEvent, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent,  # noqa: E402
+                           QDropEvent, QMouseEvent, QWheelEvent)
+from PySide6.QtTest import QTest  # noqa: E402
 
 from pdfedit.editor import organizer as module  # noqa: E402
 from pdfedit.editor.app import MainWindow  # noqa: E402
@@ -46,14 +48,27 @@ def _order(org):
     return [r.page for r in org.arrangement.pages]
 
 
-def _drop(org, pos, urls=()):
+def _drop(org, pos, urls):
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile(str(u)) for u in urls])
     event = QDropEvent(QPointF(pos), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
                        Qt.KeyboardModifier.NoModifier)
-    if not urls:
-        event.source = lambda: org.list
     org.list.dropEvent(event)
+
+
+def _drag(org, row, to, release=True):
+    view, start = org.list.viewport(), org.list.visualItemRect(org.list.item(row)).center()
+    QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=start)
+    for pos in (start + QPoint(30, 0), to):
+        _mouse_move(view, pos)
+    if release:
+        QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=to)
+
+
+def _mouse_move(view, pos, buttons=Qt.MouseButton.LeftButton):
+    QtWidgets.QApplication.sendEvent(view, QMouseEvent(
+        QEvent.Type.MouseMove, QPointF(pos), QPointF(view.mapToGlobal(pos)), Qt.MouseButton.NoButton, buttons,
+        Qt.KeyboardModifier.NoModifier))
 
 
 def test_thumbnails_are_drawn_and_follow_rotation(org, app):
@@ -84,11 +99,141 @@ def test_thumbnails_out_of_the_cache_leave_the_list_too(org, monkeypatch):
 def test_dragging_reorders(org):
     org._select([0, 1])
     r = org.list.visualItemRect(org.list.item(3))
-    _drop(org, r.center() + (r.topRight() - r.topLeft()) / 4)  # right half of the fourth page
+    _drag(org, 1, r.center() + (r.topRight() - r.topLeft()) / 4)  # right half of the fourth page
     assert _order(org) == [2, 3, 0, 1, 4] and org.rows() == [2, 3]
     r = org.list.visualItemRect(org.list.item(0))
-    _drop(org, r.topLeft() + (r.center() - r.topLeft()) / 2)
+    _drag(org, 2, r.topLeft() + (r.center() - r.topLeft()) / 2)
     assert _order(org) == [0, 1, 2, 3, 4]
+    _drag(org, 4, r.topLeft() + QPoint(5, 5))  # not selected before
+    assert _order(org) == [4, 0, 1, 2, 3] and org.rows() == [0]
+
+
+def test_the_wheel_scrolls_during_a_drag(org, app):
+    org.resize(500, 400)
+    app.processEvents()
+    view, bar = org.list.viewport(), org.list.verticalScrollBar()
+    pos = QPoint(20, view.height() // 2)
+    _drag(org, 0, pos, release=False)
+    before = org.list.drop_row(pos)
+    QTest.qWait(100)
+    assert bar.value() == 0  # far from the borders
+    app.sendEvent(view, QWheelEvent(QPointF(pos), QPointF(view.mapToGlobal(pos)), QPoint(), QPoint(0, -1200),
+                                    Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                                    Qt.ScrollPhase.NoScrollPhase, False))
+    assert bar.value() > 0
+    row = org.list.drop_row(pos)
+    assert row > before
+    QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=pos)
+    assert _order(org).index(0) == row - 1
+
+
+def test_a_drag_can_be_cancelled(org):
+    r = org.list.visualItemRect(org.list.item(3))
+    _drag(org, 0, r.center(), release=False)
+    QTest.keyClick(org.list, Qt.Key.Key_Delete)
+    assert org.list._moving and _order(org) == [0, 1, 2, 3, 4]
+    QTest.keyClick(org.list, Qt.Key.Key_Escape)
+    _mouse_move(org.list.viewport(), r.center() + QPoint(30, 0))
+    assert not org.list._moving  # the button is still down
+    QTest.mouseRelease(org.list.viewport(), Qt.MouseButton.LeftButton, pos=r.center())
+    assert org.isVisible() and _order(org) == [0, 1, 2, 3, 4]
+    _drag(org, 0, r.center(), release=False)
+    _mouse_move(org.list.viewport(), r.center(), Qt.MouseButton.NoButton)
+    assert not org.list._moving and _order(org) == [0, 1, 2, 3, 4]
+
+
+def test_keys_stay_blocked_after_a_cancel_until_the_release(org):
+    view, pos = org.list.viewport(), org.list.visualItemRect(org.list.item(3)).center()
+
+    def cancelled_drag():
+        _drag(org, 0, pos, release=False)
+        QTest.keyClick(org.list, Qt.Key.Key_Escape)
+
+    cancelled_drag()
+    QTest.mousePress(view, Qt.MouseButton.RightButton, pos=pos)
+    QTest.mouseRelease(view, Qt.MouseButton.RightButton, pos=pos)
+    for key in (Qt.Key.Key_Escape, Qt.Key.Key_Delete):
+        QTest.keyClick(org.list, key)
+    assert org.isVisible() and _order(org) == [0, 1, 2, 3, 4]
+    QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=pos)
+    QTest.keyClick(org.list, Qt.Key.Key_Delete)
+    assert _order(org) == [1, 2, 3, 4]
+
+    cancelled_drag()
+    _mouse_move(view, pos, Qt.MouseButton.NoButton)  # the release went elsewhere
+    org._select([0])
+    QTest.keyClick(org.list, Qt.Key.Key_Delete)
+    assert _order(org) == [2, 3, 4]
+
+
+def test_no_context_menu_during_a_drag(org, monkeypatch):
+    opened = []
+    monkeypatch.setattr(org, "menu", lambda: opened.append(1) or QtWidgets.QMenu(org))
+    monkeypatch.setattr(QtWidgets.QMenu, "exec", lambda *args: None)
+    pos = org.list.visualItemRect(org.list.item(3)).center()
+
+    def request():
+        QtWidgets.QApplication.sendEvent(org.list.viewport(), QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse, pos, org.list.viewport().mapToGlobal(pos)))
+
+    _drag(org, 0, pos, release=False)
+    request()
+    QTest.keyClick(org.list, Qt.Key.Key_Escape)
+    request()
+    assert not opened
+    QTest.mouseRelease(org.list.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+    request()
+    assert opened
+
+
+def test_a_drag_without_a_selection_still_draws_the_bar(org, monkeypatch):
+    drawn = []
+    bar = org.list.drop_bar
+    monkeypatch.setattr(org.list, "drop_bar", lambda pos: drawn.append(pos) or bar(pos))
+    _drag(org, 0, org.list.visualItemRect(org.list.item(3)).center(), release=False)
+    org._select([])
+    drawn.clear()
+    org.list.viewport().grab()
+    assert drawn
+
+
+def test_the_pages_accept_drags(org, app):
+    org.resize(500, 400)
+    app.processEvents()
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile("/other.pdf")])
+    args = (QPoint(100, org.list.viewport().height() - 2), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    for kind in (QDragEnterEvent, QDragMoveEvent):
+        event = kind(*args)
+        app.sendEvent(org.list.viewport(), event)
+        assert event.isAccepted()
+    scrollbar = org.list.verticalScrollBar()
+    assert scrollbar.value() == 0
+    QTest.qWait(200)
+    assert scrollbar.value() > 0  # held near the bottom border
+    app.sendEvent(org.list.viewport(), QDragLeaveEvent())
+    assert org.list._drag_pos is None and not org.list._scroll_timer.isActive()
+
+
+def test_the_bar_marks_where_the_pages_drop(org):
+    rects = [org.list.visualItemRect(org.list.item(i)) for i in range(5)]
+    end = next(i for i in range(5) if rects[i + 1].top() > rects[i].top())  # last of the first line
+
+    def bar(i, side):
+        pos = rects[i].center() + QPoint(side * rects[i].width() // 4, 0)
+        line = org.list.drop_bar(pos)
+        assert (line.y1(), line.y2()) == (rects[i].top(), rects[i].bottom())
+        return org.list.drop_row(pos), line.x1()
+
+    row, x = bar(0, -1)
+    assert row == 0 and 0 < x <= rects[0].left()
+    row, x = bar(0, 1)
+    assert row == 1 and bar(1, -1) == (row, x)
+    assert rects[0].right() < x < rects[1].left()
+    row, x = bar(end, 1)
+    assert row == end + 1 and x > rects[end].right()
+    row, x = bar(4, 1)
+    assert row == 5 and x > rects[4].right()
 
 
 def test_keyboard_actions(org):
