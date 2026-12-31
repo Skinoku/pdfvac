@@ -8,8 +8,8 @@ os.environ.setdefault("PDFEDIT_LANG", "en")
 QtWidgets = pytest.importorskip("PySide6.QtWidgets")
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl  # noqa: E402
-from PySide6.QtGui import (QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QMouseEvent,  # noqa: E402
-                           QWheelEvent)
+from PySide6.QtGui import (QContextMenuEvent, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent,  # noqa: E402
+                           QDropEvent, QMouseEvent, QWheelEvent)
 from PySide6.QtTest import QTest  # noqa: E402
 
 from pdfedit.editor import organizer as module  # noqa: E402
@@ -140,6 +140,61 @@ def test_a_drag_can_be_cancelled(org):
     _drag(org, 0, r.center(), release=False)
     _mouse_move(org.list.viewport(), r.center(), Qt.MouseButton.NoButton)
     assert not org.list._moving and _order(org) == [0, 1, 2, 3, 4]
+
+
+def test_keys_stay_blocked_after_a_cancel_until_the_release(org):
+    view, pos = org.list.viewport(), org.list.visualItemRect(org.list.item(3)).center()
+
+    def cancelled_drag():
+        _drag(org, 0, pos, release=False)
+        QTest.keyClick(org.list, Qt.Key.Key_Escape)
+
+    cancelled_drag()
+    QTest.mousePress(view, Qt.MouseButton.RightButton, pos=pos)
+    QTest.mouseRelease(view, Qt.MouseButton.RightButton, pos=pos)
+    for key in (Qt.Key.Key_Escape, Qt.Key.Key_Delete):
+        QTest.keyClick(org.list, key)
+    assert org.isVisible() and _order(org) == [0, 1, 2, 3, 4]
+    QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=pos)
+    QTest.keyClick(org.list, Qt.Key.Key_Delete)
+    assert _order(org) == [1, 2, 3, 4]
+
+    cancelled_drag()
+    _mouse_move(view, pos, Qt.MouseButton.NoButton)  # the release went elsewhere
+    org._select([0])
+    QTest.keyClick(org.list, Qt.Key.Key_Delete)
+    assert _order(org) == [2, 3, 4]
+
+
+def test_no_context_menu_during_a_drag(org, monkeypatch):
+    opened = []
+    monkeypatch.setattr(org, "menu", lambda: opened.append(1) or QtWidgets.QMenu(org))
+    monkeypatch.setattr(QtWidgets.QMenu, "exec", lambda *args: None)
+    pos = org.list.visualItemRect(org.list.item(3)).center()
+
+    def request():
+        QtWidgets.QApplication.sendEvent(org.list.viewport(), QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse, pos, org.list.viewport().mapToGlobal(pos)))
+
+    _drag(org, 0, pos, release=False)
+    request()
+    QTest.keyClick(org.list, Qt.Key.Key_Escape)
+    request()
+    assert not opened
+    QTest.mouseRelease(org.list.viewport(), Qt.MouseButton.LeftButton, pos=pos)
+    request()
+    assert opened
+
+
+def test_a_drag_without_a_selection_still_draws_the_bar(org, monkeypatch):
+    drawn = []
+    bar = org.list.drop_bar
+    monkeypatch.setattr(org.list, "drop_bar", lambda pos: drawn.append(pos) or bar(pos))
+    _drag(org, 0, org.list.visualItemRect(org.list.item(3)).center(), release=False)
+    org._select([])
+    drawn.clear()
+    org.list.viewport().grab()
+    assert drawn
 
 
 def test_the_pages_accept_drags(org, app):

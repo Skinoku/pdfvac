@@ -26,7 +26,9 @@ SCROLL_MARGIN = 40  # px from the top and bottom borders where a drag scrolls th
 class PageList(QListWidget):
     """Pages are dragged with plain mouse events: a QDrag gets no wheel events on Wayland. Files arrive as drops."""
 
-    _moving = False  # on the class: Qt calls event() during setup
+    # on the class: Qt calls event() during setup
+    _moving = False
+    _cancelled = False  # by Esc, with the button still down
 
     def __init__(self, organizer: Organizer):
         super().__init__(organizer)
@@ -43,7 +45,6 @@ class PageList(QListWidget):
         self.viewport().setAcceptDrops(True)  # Movement.Static turned it off
         self.setDropIndicatorShown(False)
         self._drag_pos: QPoint | None = None
-        self._cancelled = False
         self._scroll_timer = QTimer(self, interval=20)
         self._scroll_timer.timeout.connect(self._drag_scroll)
 
@@ -81,6 +82,10 @@ class PageList(QListWidget):
     def dragLeaveEvent(self, event):
         self._end_drag()
 
+    def dragging(self) -> bool:
+        """Until the button is released, even if the drag was cancelled."""
+        return self._moving or self._cancelled
+
     def startDrag(self, actions):
         self._moving = True
         self.viewport().setMouseTracking(True)  # to notice a release that went elsewhere
@@ -88,8 +93,10 @@ class PageList(QListWidget):
         self._drag_to(self.viewport().mapFromGlobal(QCursor.pos()))
 
     def mouseMoveEvent(self, event):
-        if self._cancelled and event.buttons() & Qt.MouseButton.LeftButton:
-            return
+        if self._cancelled:
+            if event.buttons() & Qt.MouseButton.LeftButton:
+                return
+            self._end_drag()
         if not self._moving:
             super().mouseMoveEvent(event)
         if self._moving:
@@ -99,12 +106,16 @@ class PageList(QListWidget):
                 self._end_drag()
 
     def mousePressEvent(self, event):
-        self._cancelled = False
-        if not self._moving:
+        if self._cancelled and event.button() == Qt.MouseButton.LeftButton:
+            self._end_drag()  # the release went elsewhere
+        if not self.dragging():
             super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event):
-        if not self._moving:
+        if self._cancelled and event.button() == Qt.MouseButton.LeftButton:
+            self._end_drag()
+            super().mouseReleaseEvent(event)
+        elif not self.dragging():
             super().mouseReleaseEvent(event)
         elif event.button() == Qt.MouseButton.LeftButton:
             row = self.drop_row(event.position().toPoint())
@@ -116,17 +127,18 @@ class PageList(QListWidget):
         self.viewport().update()  # the bar follows the pages under the pointer
 
     def event(self, event):
-        if self._moving and event.type() == QEvent.Type.ShortcutOverride:
+        if self.dragging() and event.type() == QEvent.Type.ShortcutOverride:
             event.accept()  # no shortcut may change the pages in the middle of a drag
             return True
         return super().event(event)
 
     def keyPressEvent(self, event):
-        if not self._moving:
+        if not self.dragging():
             super().keyPressEvent(event)
         elif event.key() == Qt.Key.Key_Escape:
             self._end_drag()
             self._cancelled = True
+            self.viewport().setMouseTracking(True)
 
     def _drag_to(self, pos: QPoint) -> None:
         self._drag_pos = pos
@@ -134,7 +146,7 @@ class PageList(QListWidget):
         self.viewport().update()
 
     def _end_drag(self) -> None:
-        self._moving = False
+        self._moving = self._cancelled = False
         self.viewport().unsetCursor()
         self.viewport().setMouseTracking(False)
         self._scroll_timer.stop()
@@ -172,6 +184,8 @@ class PageList(QListWidget):
 
     def _draw_moving(self, painter: QPainter) -> None:
         rows, item = self.organizer.rows(), self.currentItem()
+        if not rows:
+            return
         if item is None or not item.isSelected():
             item = self.item(rows[0])
         page = QRect(self._drag_pos + QPoint(12, 12), QSize(THUMB, THUMB) / 2)
@@ -211,7 +225,7 @@ class Organizer(QDialog):
         root.addWidget(buttons)
         self.list.itemSelectionChanged.connect(self._sync)
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.list.customContextMenuRequested.connect(lambda pos: self.menu().exec(self.list.mapToGlobal(pos)))
+        self.list.customContextMenuRequested.connect(self._context_menu)
         self._timer = QTimer(self)
         self._timer.setInterval(0)
         self._timer.timeout.connect(self._draw_next)
@@ -278,6 +292,10 @@ class Organizer(QDialog):
             menu.addActions(group)
             menu.addSeparator()
         return menu
+
+    def _context_menu(self, pos) -> None:
+        if not self.list.dragging():
+            self.menu().exec(self.list.mapToGlobal(pos))
 
     # --- selection -----------------------------------------------------------------------
 
